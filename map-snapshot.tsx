@@ -1,4 +1,4 @@
-import { Image, Text, HStack, VStack, ZStack, ImageRenderer, Script, Widget } from "scripting"
+import { Image, Rectangle, Text, HStack, VStack, ZStack, ImageRenderer, Script, Widget } from "scripting"
 import type { VehicleSnapshot } from "./domain"
 import { loadSettings, saveSettings, scriptKeyNamespace } from "./storage"
 
@@ -11,6 +11,8 @@ export function mapSnapshotPath(vin?: string): string {
 
 const MAP_MAX_AGE_MS = 24 * 60 * 60 * 1000
 const MAP_POSITION_EPSILON = 0.0004
+// 地图缓存版本：瓦片源/绘制方式变更时递增，旧缓存自动失效重建（当前 v2 = OSM 瓦片）
+export const MAP_RENDER_VERSION = 2
 
 // 组件读地图：只有当前车辆 VIN / 位置与上次生成记录一致、且未超过有效期的地图才能用
 export function loadMapImageForSnapshot(snapshot: VehicleSnapshot): UIImage | null {
@@ -25,6 +27,7 @@ export function loadMapImageForSnapshot(snapshot: VehicleSnapshot): UIImage | nu
     if (Math.abs(settings.lastMapLocationLng - location.longitude) > MAP_POSITION_EPSILON) return null
     const generated = settings.lastMapGeneratedAt ? Date.parse(settings.lastMapGeneratedAt) : NaN
     if (!Number.isFinite(generated) || Date.now() - generated > MAP_MAX_AGE_MS) return null
+    if (settings.lastMapVersion !== MAP_RENDER_VERSION) return null
     return UIImage.fromFile(mapSnapshotPath(vin))
   } catch {
     return null
@@ -41,6 +44,7 @@ function persistMapMeta(vin: string, latitude: number, longitude: number, dark: 
     lastMapVin: vin,
     lastMapGeneratedAt: new Date().toISOString(),
     lastMapDark: dark,
+    lastMapVersion: MAP_RENDER_VERSION,
   })
 }
 
@@ -53,9 +57,9 @@ function latToY(lat: number, z: number): number {
   return (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * Math.pow(2, z)
 }
 
-// 免费用户：把 Carto 瓦片拼成地图（亮/暗随系统），叠加蓝色车标，用 ImageRenderer 渲染成一张图。
+// 免费用户：把 OSM 瓦片拼成地图（亮/暗随系统，暗色叠半透明遮罩），叠加蓝色车标，用 ImageRenderer 渲染成一张图。
 // 仅在 App(index) 环境执行 —— 组件扩展无 UI 上下文，ImageRenderer 无法渲染。
-async function renderOpenSourceMap(
+export async function renderOpenSourceMap(
   latitude: number,
   longitude: number,
   width: number,
@@ -64,9 +68,11 @@ async function renderOpenSourceMap(
   vehicleName = "车辆位置",
 ): Promise<UIImage | null> {
   const z = 16
-  const tile = (x: number, y: number) => dark
-    ? `https://a.basemaps.cartocdn.com/rastertiles/dark_all/${z}/${x}/${y}.png`
-    : `https://a.basemaps.cartocdn.com/rastertiles/voyager/${z}/${x}/${y}.png`
+  // 使用 OpenStreetMap 标准栅格瓦片（WGS84 对齐、无需 API Key）；
+  // Carto 瓦片现在要求 API Key，会返回带 “API KEY REQUIRED” 水印的占位图。
+  const subdomains = ["a", "b", "c"]
+  const tile = (x: number, y: number) =>
+    `https://${subdomains[Math.abs(x + y) % subdomains.length]}.tile.openstreetmap.org/${z}/${x}/${y}.png`
   const fx = lonToX(longitude, z)
   const fy = latToY(latitude, z)
   const x0 = Math.floor(fx) - 2
@@ -109,6 +115,8 @@ async function renderOpenSourceMap(
   return await ImageRenderer.toUIImage(
     <ZStack frame={{ width, height }}>
       <Image image={cropped} resizable scaleToFill frame={{ width, height }} />
+      {/* 深色模式：在亮色 OSM 瓦片上叠一层半透明黑，保证深色组件里的观感与文字可读 */}
+      {dark ? <Rectangle fill="rgba(0,0,0,0.45)" frame={{ width, height }} /> : null}
       <VStack alignment="center" spacing={2} frame={{ width, height }}>
         <ZStack frame={{ width: 46, height: 46 }}>
           <Image systemName="circle.fill" font={46} foregroundStyle="#166DFF" />
@@ -123,7 +131,7 @@ async function renderOpenSourceMap(
 }
 
 // 刷新车况后自动生成大号组件底部的地图（保存 PNG）。
-// Pro 用户用 Apple MapKit 离屏快照（更精细，支持深浅色）；免费用户用 Carto 开源底图拼图 + 车标。
+// Pro 用户用 Apple MapKit 离屏快照（更精细，支持深浅色）；免费用户用 OpenStreetMap 瓦片拼图 + 车标。
 // 尺寸与地理范围保持 620×440 + 0.0008 正方形（组件显示宽高不变）。
 export async function refreshMapSnapshot(
   latitude: number,
@@ -141,7 +149,8 @@ export async function refreshMapSnapshot(
   const lngDiff = Math.abs(longitude - (settings.lastMapLocationLng ?? longitude))
   const moved = latDiff > 0.0004 || lngDiff > 0.0004
   if (sameVehicle && !moved && settings.lastMapLocationLat != null && settings.lastMapLocationLng != null &&
-      (settings.lastMapDark == null || settings.lastMapDark === dark)) {
+      (settings.lastMapDark == null || settings.lastMapDark === dark) &&
+      settings.lastMapVersion === MAP_RENDER_VERSION) {
     const existing = UIImage.fromFile(mapSnapshotPath(vinKey))
     if (existing) {
       Widget.reloadAll()

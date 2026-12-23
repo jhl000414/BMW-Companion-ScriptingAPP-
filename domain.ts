@@ -130,10 +130,11 @@ export interface CompanionSettings {
   // 大号组件最后一次生成的地图经纬度（用于位置跳变检测，更新时回写）
   lastMapLocationLat?: number
   lastMapLocationLng?: number
-  // 地图缓存归属：车辆 VIN / 生成时间 / 晨昏模式
+  // 地图缓存归属：车辆 VIN / 生成时间 / 晨昏模式 / 渲染版本
   lastMapVin?: string
   lastMapGeneratedAt?: string
   lastMapDark?: boolean
+  lastMapVersion?: number
   // 自定义车辆显示名称（只改展示，不影响宝马账号）；按 VIN 分别保存，未命中时回退到 customDisplayName
   customDisplayName?: string
   customDisplayNames?: Record<string, string>
