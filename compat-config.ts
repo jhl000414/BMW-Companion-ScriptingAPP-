@@ -17,6 +17,8 @@ export const BMW_HEADERS: Record<string, string> = {
   "x-user-agent": BMW_CLIENT.userAgent,
   "accept-language": "zh-CN",
   "user-agent": BMW_CLIENT.dartUserAgent,
+  // 新版登录辅助服务要求宝马请求也携带 x-app-key（与 BMWxiaozujian.js 1.0.54 一致）
+  "x-app-key": "lsp-k-65cc466642fa3d55",
 }
 
 // 车联网接口用 x-user-agent 里的品牌标识（bmw / mini）过滤车辆数据。

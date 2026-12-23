@@ -27,6 +27,7 @@ export const CHANGELOG: VersionNote[] = [
       "连接模式下无缓存不再回落演示数据；组件刷新失败显示“刷新失败”提示；地图缓存按 VIN/位置/时间校验",
       "令牌续期并发去重；BMW/MINI 车辆列表独立容错；清理废弃配置、旧密码登录代码与未引用的 jsencrypt",
       "大号组件地图：免费用户国内改用高德瓦片（中文标注；白天正常配色，夜间深蓝夜间配色；修正 Carto 要求 API Key 后的水印占位与坐标系偏差），境外回退 OpenStreetMap；Pro 用户仍用 Apple MapKit 离屏快照；旧地图缓存自动失效重建",
+      "登录辅助服务升级为 v2 签名接口（/api/v2/auth/* + x-app-key / x-client / x-timestamp / x-nonce / x-sign / x-device-id 等），修复旧版接口被服务端 403 拦截导致的无法登录",
       "发布脚本改为独立发布目录 + 文件白名单，校验失败立即中止，不再修改本地开发文件",
     ],
   },
