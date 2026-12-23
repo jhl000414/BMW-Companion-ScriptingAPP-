@@ -1,4 +1,4 @@
-import { Image, Text, HStack, VStack, ZStack, ImageRenderer, Script, Widget } from "scripting"
+import { Image, Rectangle, Text, HStack, VStack, ZStack, ImageRenderer, Script, Widget } from "scripting"
 import type { VehicleSnapshot } from "./domain"
 import { loadSettings, saveSettings, scriptKeyNamespace } from "./storage"
 
@@ -11,8 +11,8 @@ export function mapSnapshotPath(vin?: string): string {
 
 const MAP_MAX_AGE_MS = 24 * 60 * 60 * 1000
 const MAP_POSITION_EPSILON = 0.0004
-// 地图缓存版本：瓦片源/绘制方式变更时递增，旧缓存自动失效重建（当前 v5 = 高德正常配色）
-export const MAP_RENDER_VERSION = 5
+// 地图缓存版本：瓦片源/绘制方式变更时递增，旧缓存自动失效重建（当前 v7 = 高德瓦片 + 夜间深蓝配色）
+export const MAP_RENDER_VERSION = 7
 
 // 组件读地图：只有当前车辆 VIN / 位置与上次生成记录一致、且未超过有效期的地图才能用
 export function loadMapImageForSnapshot(snapshot: VehicleSnapshot): UIImage | null {
@@ -159,11 +159,20 @@ export async function renderOpenSourceMap(
   const cropY = Math.max(0, Math.min(grid.height - height, py - height / 2))
   const cropped = grid.croppedTo({ x: cropX, y: cropY, width, height })
   if (!cropped) return null
-  // 地图保持正常配色（不随深色模式变暗/变灰）；标签：蓝色圆针 + 车辆名
-  const nameColor = "#111827"
+  // 昼夜：白天用高德正常配色；夜间把高德浅色瓦片重上色为深蓝夜间配色（反色 + 深蓝 screen，保留中文标注可读）
+  const nameColor = dark ? "#FFFFFF" : "#111827"
+  const mapLayer = dark ? (
+    <ZStack frame={{ width, height }} compositingGroup>
+      <Image image={cropped} resizable scaleToFill frame={{ width, height }} />
+      <Rectangle fill="#FFFFFF" frame={{ width, height }} blendMode="difference" />
+      <Rectangle fill="#1D3B6E" opacity={0.9} frame={{ width, height }} blendMode="screen" />
+    </ZStack>
+  ) : (
+    <Image image={cropped} resizable scaleToFill frame={{ width, height }} />
+  )
   return await ImageRenderer.toUIImage(
     <ZStack frame={{ width, height }}>
-      <Image image={cropped} resizable scaleToFill frame={{ width, height }} />
+      {mapLayer}
       <VStack alignment="center" spacing={2} frame={{ width, height }}>
         <ZStack frame={{ width: 46, height: 46 }}>
           <Image systemName="circle.fill" font={46} foregroundStyle="#166DFF" />

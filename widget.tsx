@@ -569,7 +569,7 @@ function loadMapImage(snapshot: VehicleSnapshot): UIImage | null {
     const generated = settings.lastMapGeneratedAt ? Date.parse(settings.lastMapGeneratedAt) : NaN
     if (!Number.isFinite(generated) || Date.now() - generated > 24 * 60 * 60 * 1000) return null
     // 渲染版本不一致（如旧版 Carto 水印地图）不得使用，等下次刷新重建
-    if (settings.lastMapVersion !== 5) return null
+    if (settings.lastMapVersion !== 7) return null
     const path = `${FileManager.appGroupDocumentsDirectory}/car-location-map-${scriptKeyNamespace()}-${vin}.png`
     return UIImage.fromFile(path)
   } catch {
