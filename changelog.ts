@@ -1,5 +1,5 @@
 // 版本号与更新日志（用于「更新展示」sheet 与设置页版本号）
-export const CURRENT_VERSION = "0.5.4"
+export const CURRENT_VERSION = "0.5.5"
 
 export interface VersionNote {
   version: string
@@ -10,6 +10,16 @@ export interface VersionNote {
 // 按新→旧排列，最多保留近 5 条（slice 兜底，超出自动截断；发版时也建议删除最旧条目）。
 // 新增版本时在顶部加一条，并把 CURRENT_VERSION 同步更新。
 export const CHANGELOG: VersionNote[] = [
+  {
+    version: "0.5.5",
+    title: "修复登录（新登录通道）",
+    notes: [
+      "宝马 App 新版登录协议增加了设备校验，旧登录方式（密码 / 短信 + 图形验证码）已被服务器拒绝（499100 / 489）",
+      "登录与令牌刷新改由第三方登录辅助服务（106.53.206.145）代为完成，只保留短信验证码登录；车辆数据仍直连宝马官方",
+      "首次登录前逐步征得同意（手机号、短信验证码、登录凭证会经过该服务）",
+      "已登录的会话继续保留，refresh_token 仍可自动续期",
+    ],
+  },
   {
     version: "0.5.4",
     title: "大号组件背景图对齐中号",

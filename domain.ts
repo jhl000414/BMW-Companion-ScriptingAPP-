@@ -3,8 +3,7 @@ export type KnownState = "closed" | "open" | "unknown"
 export type LockState = "locked" | "unlocked" | "unknown"
 export type ChargingState = "charging" | "complete" | "stopped" | "disconnected" | "unknown"
 export type Freshness = "fresh" | "stale" | "expired" | "missing" | "invalid"
-// 登录 nonce 服务提供方：主要 / 自定义地址（自建服务或测试）
-// 详见 nonce-provider.ts 与设置页「登录验证服务」。
+// （已废弃）旧版登录 nonce 服务提供方；字段仅为兼容历史设置保留，登录已改走登录辅助服务（见 auth-service.ts）
 export type NonceProviderId = "primary" | "custom"
 
 export interface TireState {

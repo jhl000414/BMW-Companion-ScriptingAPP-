@@ -6,7 +6,6 @@ import {
   Navigation,
   Picker,
   ProgressView,
-  SecureField,
   Section,
   Spacer,
   Text,
@@ -19,7 +18,6 @@ import {
 import {
   fetchFirstVehicleSnapshot,
   fetchVehicleList,
-  loginWithPassword,
   loginWithSms,
   normalizedMobile,
   requestSmsCode,
@@ -27,11 +25,10 @@ import {
   type VehicleListItem,
 } from "./bmw-client"
 import {
-  getNonceDisclosure,
-  grantNonceConsent,
-  loadNonceConsent,
-} from "./nonce-provider"
-import type { NonceProviderId } from "./domain"
+  getLoginDisclosure,
+  grantLoginConsent,
+  loadLoginConsent,
+} from "./auth-service"
 import {
   loadSession,
   removeCredentials,
@@ -60,7 +57,7 @@ declare const Dialog: {
   }): Promise<boolean>
 }
 
-type Operation = "idle" | "sendingSms" | "passwordLogin" | "smsLogin" | "switching"
+type Operation = "idle" | "sendingSms" | "smsLogin" | "switching"
 
 // 本地日期 YYYY-MM-DD（用本地时区，避免 UTC 跨日误差）
 function todayDateString(): string {
@@ -74,24 +71,12 @@ function errorMessage(error: unknown): string {
   const serverMessage = (error as { serverMessage?: unknown } | null)?.serverMessage
   if (typeof serverMessage === "string" && serverMessage) return serverMessage
   const known: Record<string, string> = {
-    NONCE_CONSENT_REQUIRED: "请先阅读并同意服务说明。",
     MOBILE_INVALID: "请输入正确的中国大陆手机号（86 + 11 位，或 11 位手机号）。",
-    PASSWORD_INVALID: "请输入 BMW 密码。",
-    CAPTCHA_POSITION_NOT_FOUND: "未能识别滑动验证码，请稍后重试。",
-    CAPTCHA_VERIFY_REJECTED: "图形校验未通过，请稍后重试。",
-    CAPTCHA_422_RETRY: "登录验证暂时失败（图形校验返回 422），当前 Scripting 版本较旧可能导致验证码识别受限。\n\n请点击登录再试一次；若仍失败，请升级 Scripting 到最新版本后重试。",
-    CAPTCHA_IMAGE_INVALID: "验证码图片读取失败，请稍后重试。",
-    CAPTCHA_IMAGE_TOO_LARGE: "验证码图片过大，请稍后重试。",
-    CAPTCHA_IMAGE_DIMENSIONS_INVALID: "验证码图片格式异常，请稍后重试。",
-    CAPTCHA_CREATE_REJECTED: "验证码创建失败，请稍后重试。",
-    CAPTCHA_CONTRACT_INVALID: "验证码数据异常，请稍后重试。",
-    PUBLIC_KEY_INVALID: "BMW 安全连接异常，请稍后重试。",
-    PASSWORD_ENCRYPTION_FAILED: "密码处理失败，请重试。",
-    LOGIN_REJECTED: "BMW 拒绝登录，请检查账号、密码或验证码。",
-    SMS_REQUEST_REJECTED: "短信验证码发送失败。",
     SMS_CODE_INVALID: "请输入收到的短信验证码。",
-    NONCE_PROVIDER_REJECTED: "辅助服务暂时不可用，请稍后重试。",
-    NONCE_RESPONSE_INVALID: "辅助服务返回异常，请稍后重试。",
+    SMS_REQUEST_REJECTED: "短信验证码发送失败，请稍后重试。",
+    LOGIN_REJECTED: "登录失败，请稍后重试。",
+    AUTH_SERVICE_UNREACHABLE: "登录辅助服务连接失败，请检查网络后重试。",
+    AUTH_SERVICE_RESPONSE_TOO_LARGE: "登录辅助服务返回异常，请稍后重试。",
     VEHICLE_LIST_EMPTY: "账号下没有读取到车辆。",
     VEHICLE_STATE_INVALID: "车辆状态获取失败，请稍后重试。",
     BMW_HTTP_401: "登录已过期，请在会话管理中退出后重新登录。",
@@ -99,14 +84,12 @@ function errorMessage(error: unknown): string {
   }
   if (known[code]) return known[code]
   if (code.startsWith("BMW_HTTP_")) return `BMW 请求失败（${code.replace("BMW_HTTP_", "HTTP ")}）。`
-  if (code.startsWith("NONCE_HTTP_")) return `辅助服务请求失败（${code.replace("NONCE_HTTP_", "HTTP ")}）。`
   return `操作失败：${code.slice(0, 120)}`
 }
 
 export function ConnectionPage() {
   const dismiss = Navigation.useDismiss()
   const [phone, setPhone] = useState(loadSettings().savedPhone ?? "")
-  const [password, setPassword] = useState("")
   const [smsCode, setSmsCode] = useState("")
   const [challenge, setChallenge] = useState<SmsChallenge | null>(null)
   const [operation, setOperation] = useState<Operation>("idle")
@@ -114,20 +97,6 @@ export function ConnectionPage() {
   const busy = operation !== "idle"
   const loggedIn = Boolean(loadSession())
 
-  // 登录验证服务（可插拔 nonce 提供方）设置
-  const settings0 = loadSettings()
-  const [nonceProvider, setNonceProvider] = useState<NonceProviderId>(settings0.nonceProvider ?? "primary")
-  const [customNonceUrl, setCustomNonceUrl] = useState(settings0.customNonceUrl ?? "")
-  const persistNonceProvider = (value: NonceProviderId) => {
-    setNonceProvider(value)
-    saveSettings({ ...loadSettings(), nonceProvider: value })
-    Widget.reloadAll()
-  }
-  const persistCustomNonceUrl = (value: string) => {
-    setCustomNonceUrl(value)
-    saveSettings({ ...loadSettings(), customNonceUrl: value })
-    Widget.reloadAll()
-  }
   // 记住手机号，避免重复输入（仅本机保存）
   const persistPhone = (value: string) => {
     setPhone(value)
@@ -220,10 +189,10 @@ export function ConnectionPage() {
     }
   }
 
-  // 首次登录 / 切换服务后弹窗征得同意；取消则回退设置页
+  // 首次登录 / 更换登录服务后弹窗征得同意；取消则回退设置页
   const ensureConsent = async (): Promise<boolean> => {
-    if (loadNonceConsent()) return true
-    const disclosure = getNonceDisclosure()
+    if (loadLoginConsent()) return true
+    const disclosure = getLoginDisclosure()
     const accepted = await Dialog.confirm({
       title: "登录辅助服务",
       message: `${disclosure.message}\n\n是否同意并继续登录？`,
@@ -231,7 +200,7 @@ export function ConnectionPage() {
       confirmLabel: "我同意",
     })
     if (accepted) {
-      grantNonceConsent()
+      grantLoginConsent()
       setStatus("已同意登录辅助服务")
       return true
     }
@@ -241,15 +210,14 @@ export function ConnectionPage() {
   }
 
   const finishLogin = async (
-    session: Awaited<ReturnType<typeof loginWithPassword>>,
+    session: Awaited<ReturnType<typeof loginWithSms>>,
     method: LoginMethod,
-    passwordValue?: string,
   ) => {
     // Verify read-only vehicle access before committing the new session.
     const snapshot = await fetchFirstVehicleSnapshot(session)
     saveSession(session)
-    // 记录登录方式（密码登录时把密码存到本机 Keychain），供登录过期时自动重新登录
-    saveCredentials(normalizedMobile(phone), method, passwordValue)
+    // 记录登录方式（仅手机号，不保存密码）
+    saveCredentials(normalizedMobile(phone), method)
     saveConnectedSnapshot(snapshot)
     setRuntimeMode("connected")
     Widget.reloadAll()
@@ -261,27 +229,11 @@ export function ConnectionPage() {
     }
   }
 
-  const passwordLogin = async () => {
-    if (busy) return
-    if (!(await ensureConsent())) return
-    setOperation("passwordLogin")
-    setStatus("正在进行密码登录…")
-    try {
-      const session = await loginWithPassword(phone, password)
-      await finishLogin(session, "password", password)
-    } catch (error) {
-      setStatus(errorMessage(error))
-    } finally {
-      setPassword("")
-      setOperation("idle")
-    }
-  }
-
   const sendSms = async () => {
     if (busy) return
     if (!(await ensureConsent())) return
     setOperation("sendingSms")
-    setStatus("正在完成图形校验并发送短信…")
+    setStatus("正在发送短信验证码…")
     try {
       const next = await requestSmsCode(phone)
       setChallenge(next)
@@ -370,7 +322,7 @@ export function ConnectionPage() {
 
       <Section
         header={<Text font="headline">连接状态</Text>}
-        footer={<Text font="caption">短信验证码不会保存。选择密码登录时，密码会保存在本机Keychain（不同步 iCloud、不随备份迁移），仅用于登录过期时自动重新登录；退出登录会一并清除。</Text>}
+        footer={<Text font="caption">登录凭证仅保存在本机系统 Keychain（不同步 iCloud、不随备份迁移），退出登录会一并清除。</Text>}
       >
         <HStack spacing={10}>
           {busy ? <ProgressView /> : <Image systemName={loadSession() ? "checkmark.shield.fill" : "car.badge.key.fill"} foregroundStyle={ACCENT} />}
@@ -423,23 +375,9 @@ export function ConnectionPage() {
       ) : null}
 
       <Section
-        header={<Text font="headline">登录验证服务</Text>}
-        footer={<Text font="caption">用于登录验证的 nonce 服务。连接失败时会自动重试，一般无需修改。排除实际问题时可切换到自定义地址。</Text>}
-      >
-        <Picker
-          value={nonceProvider}
-          onChanged={(value: string) => persistNonceProvider(value as NonceProviderId)}
-          pickerStyle="menu"
-          title="nonce 服务"
-          systemImage="arrow.triangle.2.circlepath"
-        >
-          <Text tag="primary">主要</Text>
-          <Text tag="custom">自定义</Text>
-        </Picker>
-        {nonceProvider === "custom" ? (
-          <TextField title="自定义地址" prompt="如 https://example.com/api/nonce" value={customNonceUrl} onChanged={persistCustomNonceUrl} />
-        ) : null}
-      </Section>
+        header={<Text font="headline">登录辅助服务</Text>}
+        footer={<Text font="caption">宝马新版登录协议新增了设备校验，脚本无法直连登录；登录与令牌刷新改由第三方辅助服务（106.53.206.145，非 BMW 官方）代为完成，车辆数据仍直连宝马官方。首次登录前会弹窗征得同意。</Text>}
+      />
 
       {!loggedIn ? (
         <>
@@ -452,7 +390,7 @@ export function ConnectionPage() {
 
           <Section
             header={<Text font="headline">短信登录</Text>}
-            footer={<Text font="caption">图形校验和短信挑战不会保存；页面关闭后需重新发送。若短信通道不可用，可改用下方密码登录。</Text>}
+            footer={<Text font="caption">短信验证码不会保存；页面关闭后需重新发送。密码登录已停用，请使用短信验证码登录。</Text>}
           >
             <Button
               title={operation === "sendingSms" ? "正在发送" : "发送短信验证码"}
@@ -471,16 +409,6 @@ export function ConnectionPage() {
                 />
               </>
             ) : null}
-          </Section>
-
-          <Section header={<Text font="headline">密码登录</Text>}>
-            <SecureField title="BMW 密码" prompt="输入密码" value={password} onChanged={setPassword} />
-            <Button
-              title={operation === "passwordLogin" ? "正在登录" : "使用密码连接"}
-              systemImage="key.fill"
-              disabled={busy || !phone || !password}
-              action={passwordLogin}
-            />
           </Section>
         </>
       ) : null}

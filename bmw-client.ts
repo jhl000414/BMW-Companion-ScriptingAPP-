@@ -1,31 +1,20 @@
 import { fetch } from "scripting"
-import JSEncrypt from "./vendor/jsencrypt"
 import type { KnownState, LockState, TireState, VehicleCheck, VehicleSnapshot } from "./domain"
-import { BMW_HEADERS, BMW_HOST, brandUserAgent, COMPAT_HEADERS_X } from "./compat-config"
-import { requestCompatNonce } from "./nonce-provider"
+import { BMW_HEADERS, BMW_HOST, brandUserAgent } from "./compat-config"
+import { loginWithSmsCode, refreshAccessToken, sendLoginSmsCode } from "./auth-service"
 import { makeSession, loadSession, saveSession, type BMWSessionSecrets } from "./session-vault"
 import { applyEnergyOverride } from "./storage"
 import { loadCustomCarImage } from "./assets"
 
-interface CaptchaChallenge {
-  verifyId: string
+// 第三方登录辅助服务签发的短信挑战（ticket 由服务端签发，提交验证码时回传）
+export interface SmsChallenge {
   mobile: string
-}
-
-export interface SmsChallenge extends CaptchaChallenge {
-  otpId: string
+  ticket: string
 }
 
 interface BMWLoginGrant {
   refreshToken: string
   gcid: string
-}
-
-interface RawTokenData {
-  access_token?: unknown
-  refresh_token?: unknown
-  gcid?: unknown
-  expires_in?: unknown
 }
 
 interface RawVehicle {
@@ -83,196 +72,6 @@ export async function requestJSON<T>(
   return value as T
 }
 
-function requireSuccessData<T>(value: unknown, operation: string): T {
-  const result = value as { code?: unknown; data?: unknown; description?: unknown }
-  if (result?.code !== 200 || result.data == null) {
-    throw new Error(`${operation}_REJECTED`)
-  }
-  return result.data as T
-}
-
-// 降级：随机滑动位置（0.05 ~ 0.85）。用于没有任何像素读取 API 的环境（临时兼容，正式版更新后移除）
-function randomCaptchaX(): string {
-  return (0.05 + Math.random() * 0.8).toFixed(2)
-}
-
-// 三层策略保证成功率：getPixelData（3.3.0）→ pixelColor 稀疏采样（3.2.0 若有）→ 随机兜底
-function findCaptchaPosition(base64: string): string {
-  if (base64.length > 2_000_000) throw new Error("CAPTCHA_IMAGE_TOO_LARGE")
-  const image = UIImage.fromBase64String(base64)
-  if (!image) throw new Error("CAPTCHA_IMAGE_INVALID")
-  if (typeof (image as any).getPixelData === "function") {
-    return findCaptchaPositionFromPixels(image)
-  }
-  if (typeof (image as any).pixelColor === "function") {
-    return findCaptchaPositionBySampling(image)
-  }
-  return randomCaptchaX()
-}
-
-const CAPTCHA_BLOCK_WIDTH = 15
-const CAPTCHA_BLOCK_HEIGHT = 75
-const CAPTCHA_TARGET = [220, 230, 221]
-const CAPTCHA_TOLERANCE = 15
-
-function captchaColorMatches(r: number, g: number, b: number): boolean {
-  return Math.abs(r - CAPTCHA_TARGET[0]) <= CAPTCHA_TOLERANCE &&
-    Math.abs(g - CAPTCHA_TARGET[1]) <= CAPTCHA_TOLERANCE &&
-    Math.abs(b - CAPTCHA_TARGET[2]) <= CAPTCHA_TOLERANCE
-}
-
-// 策略一：getPixelData 全量像素（Scripting 3.3.0）
-function findCaptchaPositionFromPixels(image: UIImage): string {
-  const pixelData = image.getPixelData()
-  const bytes = pixelData?.data.toUint8Array()
-  if (!pixelData || !bytes) throw new Error("CAPTCHA_IMAGE_INVALID")
-
-  const { width, height } = pixelData
-  if (width < 50 || height < 75 || width > 2_000 || height > 2_000 || bytes.length !== width * height * 4) {
-    throw new Error("CAPTCHA_IMAGE_DIMENSIONS_INVALID")
-  }
-  const matchesTarget = (x: number, y: number): boolean => {
-    const offset = (y * width + x) * 4
-    return captchaColorMatches(bytes[offset], bytes[offset + 1], bytes[offset + 2])
-  }
-
-  // Fixed bounds only. Use five cheap probes before the full 15×75 check so
-  // arbitrary images cannot force the expensive inner scan at every pixel.
-  for (let y = 0; y < height - CAPTCHA_BLOCK_HEIGHT; y += 1) {
-    for (let x = 0; x < width - CAPTCHA_BLOCK_WIDTH; x += 1) {
-      if (!matchesTarget(x, y) ||
-          !matchesTarget(x + CAPTCHA_BLOCK_WIDTH - 1, y) ||
-          !matchesTarget(x, y + CAPTCHA_BLOCK_HEIGHT - 1) ||
-          !matchesTarget(x + CAPTCHA_BLOCK_WIDTH - 1, y + CAPTCHA_BLOCK_HEIGHT - 1) ||
-          !matchesTarget(x + Math.floor(CAPTCHA_BLOCK_WIDTH / 2), y + Math.floor(CAPTCHA_BLOCK_HEIGHT / 2))) {
-        continue
-      }
-      let found = true
-      for (let dy = 0; dy < CAPTCHA_BLOCK_HEIGHT && found; dy += 1) {
-        for (let dx = 0; dx < CAPTCHA_BLOCK_WIDTH; dx += 1) {
-          if (!matchesTarget(x + dx, y + dy)) {
-            found = false
-            break
-          }
-        }
-      }
-      if (found) return ((x - 26) / width).toFixed(2)
-    }
-  }
-  throw new Error("CAPTCHA_POSITION_NOT_FOUND")
-}
-
-// 策略二：pixelColor 单像素稀疏采样（Scripting 3.2.0 若支持该 API；速度稍慢但精确）
-function findCaptchaPositionBySampling(image: UIImage): string {
-  const width = image.width
-  const height = image.height
-  if (width < 50 || height < 75 || width > 2_000 || height > 2_000) {
-    throw new Error("CAPTCHA_IMAGE_DIMENSIONS_INVALID")
-  }
-  const matches = (x: number, y: number): boolean => {
-    const c = image.pixelColor(x, y)
-    if (!c) return false
-    return captchaColorMatches(Math.round((c as any).r * 255), Math.round((c as any).g * 255), Math.round((c as any).b * 255))
-  }
-  // 步长 4 粗扫，命中后向左/上找块左上角，再五点初验 + 全块精验（与 getPixelData 同标准）
-  for (let y = 0; y <= height - CAPTCHA_BLOCK_HEIGHT; y += 4) {
-    for (let x = 0; x <= width - CAPTCHA_BLOCK_WIDTH; x += 4) {
-      if (!matches(x, y)) continue
-      let ox = x
-      while (ox > 0 && ox > x - 20 && matches(ox - 1, y)) ox--
-      let oy = y
-      while (oy > 0 && oy > y - 80 && matches(ox, oy - 1)) oy--
-      if (!matches(ox + CAPTCHA_BLOCK_WIDTH - 1, oy) ||
-          !matches(ox, oy + CAPTCHA_BLOCK_HEIGHT - 1) ||
-          !matches(ox + CAPTCHA_BLOCK_WIDTH - 1, oy + CAPTCHA_BLOCK_HEIGHT - 1) ||
-          !matches(ox + Math.floor(CAPTCHA_BLOCK_WIDTH / 2), oy + Math.floor(CAPTCHA_BLOCK_HEIGHT / 2))) {
-        continue
-      }
-      // 全块精验：15×75 每个像素都匹配才确认，避免误判导致服务端 422
-      let full = true
-      for (let dy = 0; dy < CAPTCHA_BLOCK_HEIGHT && full; dy += 1) {
-        for (let dx = 0; dx < CAPTCHA_BLOCK_WIDTH; dx += 1) {
-          if (!matches(ox + dx, oy + dy)) {
-            full = false
-            break
-          }
-        }
-      }
-      if (full) return ((ox - 26) / width).toFixed(2)
-    }
-  }
-  throw new Error("CAPTCHA_POSITION_NOT_FOUND")
-}
-
-async function createAndVerifyCaptcha(mobile: string): Promise<CaptchaChallenge> {
-  // 滑动验证随机 x 兜底：首个为固定兼容值，后续为随机候选（每轮轮换起点，避免反复打同一个）
-  const candidates: Array<Record<string, string>> = [COMPAT_HEADERS_X]
-  for (let i = 0; i < 15; i++) candidates.push(randomHeadersX())
-  let cursor = 0
-
-  // 旧版 Scripting（无像素 API）可能因验证码识别降级导致 422：
-  // 每轮重新创建验证码（换一张新图）并识别位置，持续重试直到成功；30 秒超时后报错
-  const deadline = Date.now() + 30_000
-  let lastError: unknown
-  while (Date.now() < deadline) {
-    let data: { verifyId: string; backGroundImg: string } | undefined
-    let headersX = COMPAT_HEADERS_X
-    // 每轮最多尝试 3 个候选（从轮换起点开始），减少无效请求
-    for (let tried = 0; tried < 3 && !data; tried++) {
-      const candidate = candidates[cursor % candidates.length]
-      cursor += 1
-      try {
-        const created = await requestJSON<unknown>("/eadrax-coas/v2/cop/create-captcha", {
-          method: "POST",
-          headers: candidate,
-          body: JSON.stringify({ mobile, brand: "BMW" }),
-        })
-        const result = requireSuccessData<{ verifyId?: unknown; backGroundImg?: unknown }>(created, "CAPTCHA_CREATE")
-        if (typeof result.verifyId !== "string" || typeof result.backGroundImg !== "string") {
-          throw new Error("CAPTCHA_CONTRACT_INVALID")
-        }
-        data = { verifyId: result.verifyId, backGroundImg: result.backGroundImg }
-        headersX = candidate
-      } catch (error) {
-        lastError = error
-      }
-    }
-    if (!data) throw lastError ?? new Error("CAPTCHA_CREATE_REJECTED")
-
-    let position: string
-    try {
-      position = findCaptchaPosition(data.backGroundImg)
-    } catch {
-      // 像素识别失败（含 Scripting 3.2.0 无 getPixelData）：退回随机位置尝试提交，不阻塞登录流程
-      position = randomCaptchaX()
-    }
-    try {
-      const verified = await requestJSON<unknown>("/eadrax-coas/v2/cop/verify-captcha", {
-        method: "POST",
-        headers: headersX,
-        body: JSON.stringify({ position, verifyId: data.verifyId, mobile }),
-      })
-      const result = verified as { code?: unknown }
-      if (result.code !== 200) throw new Error("CAPTCHA_VERIFY_REJECTED")
-      // 验证成功才持久化该风控头，避免未验证的随机 x 被后续 token 刷新复用
-      currentHeadersX = headersX
-      persistHeadersX()
-      return { verifyId: data.verifyId, mobile }
-    } catch (error) {
-      lastError = error
-    }
-  }
-  // 超时仍失败：若最终错误是 422（旧版 Scripting 验证码识别降级被拒），抛专用码提示用户重试
-  if (lastError instanceof Error && lastError.message === "BMW_HTTP_422") {
-    throw new Error("CAPTCHA_422_RETRY")
-  }
-  throw lastError ?? new Error("CAPTCHA_VERIFY_REJECTED")
-}
-
-// 滑动验证随机 x：x = 前缀 + md5(uuid) + md5(uuid)，截取 64 位
-// 注意：此 key 刻意不接脚本命名空间 —— 风控头在设备上全局唯一更稳（多脚本共用同一验证头）
-const HEADERS_X_KEY = "bmw.companion.v2.headersX"
-
 export function uuidv4(): string {
   return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, c => {
     const r = (Math.random() * 16) | 0
@@ -281,120 +80,27 @@ export function uuidv4(): string {
   })
 }
 
-function md5Hex(value: string): string {
-  return Crypto.md5(dataFromString(value)).toHexString()
-}
-
-function randomHeadersX(): Record<string, string> {
-  const prefixes = ["x", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
-  const uuid = uuidv4()
-  const x = (prefixes[Math.floor(Math.random() * prefixes.length)] + md5Hex(uuidv4()) + md5Hex(uuidv4())).substr(0, 64)
-  return { "x-correlation-id": uuid, "bmw-correlation-id": uuid, x }
-}
-
-function loadPersistedHeadersX(): Record<string, string> {
-  try {
-    const saved = Storage.get<Record<string, string>>(HEADERS_X_KEY)
-    if (saved && typeof saved.x === "string" && saved.x.length === 64) return saved
-  } catch {}
-  return COMPAT_HEADERS_X
-}
-
-// 当前可用的风控头（含随机兜底结果），登录/刷新共用
-let currentHeadersX: Record<string, string> = loadPersistedHeadersX()
-
-function persistHeadersX(): void {
-  try {
-    Storage.set(HEADERS_X_KEY, currentHeadersX)
-  } catch {}
-}
-
-function parseLoginGrant(value: unknown): BMWLoginGrant {
-  const data = requireSuccessData<RawTokenData>(value, "LOGIN")
-  if (typeof data.refresh_token !== "string" || typeof data.gcid !== "string") {
-    throw new Error("LOGIN_TOKEN_CONTRACT_INVALID")
-  }
-  return { refreshToken: data.refresh_token, gcid: data.gcid }
-}
-
 async function renewGrant(grant: BMWLoginGrant): Promise<BMWSessionSecrets> {
-  const nonce = await requestCompatNonce(grant.gcid, "refresh")
-  const value = await requestJSON<RawTokenData>("/eadrax-coas/v2/oauth/token", {
-    method: "POST",
-    headers: {
-      ...currentHeadersX,
-      "x-login-nonce": nonce,
-    },
-    body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(grant.refreshToken)}`,
-  })
-  if (typeof value.access_token !== "string" || typeof value.refresh_token !== "string") {
-    throw new Error("REFRESH_TOKEN_CONTRACT_INVALID")
-  }
+  const tokens = await refreshAccessToken(grant.refreshToken, grant.gcid)
   return makeSession({
-    accessToken: value.access_token,
-    refreshToken: value.refresh_token,
-    gcid: typeof value.gcid === "string" ? value.gcid : grant.gcid,
-    expiresInSeconds: typeof value.expires_in === "number" ? value.expires_in : 3000,
+    accessToken: tokens.accessToken,
+    refreshToken: tokens.refreshToken ?? grant.refreshToken,
+    gcid: grant.gcid,
+    expiresInSeconds: tokens.expiresInSeconds,
   })
-}
-
-export async function loginWithPassword(phone: string, password: string): Promise<BMWSessionSecrets> {
-  const mobile = normalizedMobile(phone)
-  if (!password || password.length > 256) throw new Error("PASSWORD_INVALID")
-  const [captcha, publicKeyResponse] = await Promise.all([
-    createAndVerifyCaptcha(mobile),
-    requestJSON<unknown>("/eadrax-coas/v1/cop/publickey", { method: "GET" }),
-  ])
-  // Only disclose the mobile to the compatibility provider after BMW captcha
-  // verification succeeds.
-  const nonce = await requestCompatNonce(mobile, "login")
-  const { verifyId } = captcha
-  const publicKey = requireSuccessData<{ value?: unknown }>(publicKeyResponse, "PUBLIC_KEY").value
-  if (typeof publicKey !== "string" || publicKey.length > 16_384) throw new Error("PUBLIC_KEY_INVALID")
-  const encryptor = new JSEncrypt()
-  encryptor.setPublicKey(publicKey)
-  const encryptedPassword = encryptor.encrypt(password)
-  if (!encryptedPassword) throw new Error("PASSWORD_ENCRYPTION_FAILED")
-
-  const login = await requestJSON<unknown>("/eadrax-coas/v2/login/pwd", {
-    method: "POST",
-    headers: { ...currentHeadersX, "x-login-nonce": nonce },
-    body: JSON.stringify({
-      mobile,
-      password: encryptedPassword,
-      verifyId,
-      deviceId: Crypto.md5(dataFromString(mobile)).toHexString(),
-    }),
-  })
-  return renewGrant(parseLoginGrant(login))
 }
 
 export async function requestSmsCode(phone: string): Promise<SmsChallenge> {
   const mobile = normalizedMobile(phone)
-  const captcha = await createAndVerifyCaptcha(mobile)
-  const response = await requestJSON<unknown>("/eadrax-coas/v1/cop/message", {
-    method: "POST",
-    body: JSON.stringify({
-      mobile,
-      deviceId: Crypto.md5(dataFromString(mobile.slice(0, 16))).toHexString(),
-      verifyId: captcha.verifyId,
-    }),
-  })
-  const data = requireSuccessData<{ otpID?: unknown }>(response, "SMS_REQUEST")
-  if (typeof data.otpID !== "string") throw new Error("SMS_CHALLENGE_INVALID")
-  return { ...captcha, otpId: data.otpID }
+  const ticket = await sendLoginSmsCode(mobile)
+  return { mobile, ticket }
 }
 
 export async function loginWithSms(challenge: SmsChallenge, code: string): Promise<BMWSessionSecrets> {
   const otpMsg = code.replace(/\D/g, "")
   if (!/^\d{4,8}$/.test(otpMsg)) throw new Error("SMS_CODE_INVALID")
-  const nonce = await requestCompatNonce(challenge.mobile, "login")
-  const login = await requestJSON<unknown>("/eadrax-coas/v2/login/sms", {
-    method: "POST",
-    headers: { ...currentHeadersX, "x-login-nonce": nonce },
-    body: JSON.stringify({ mobile: challenge.mobile, otpId: challenge.otpId, otpMsg }),
-  })
-  return renewGrant(parseLoginGrant(login))
+  const grant = await loginWithSmsCode(challenge.ticket, otpMsg)
+  return renewGrant(grant)
 }
 
 export async function renewSession(session: BMWSessionSecrets): Promise<BMWSessionSecrets> {
@@ -407,6 +113,7 @@ export function isSessionExpiredError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error)
   if (message === "SESSION_EXPIRED" || message === "SESSION_MISSING") return true
   if (message === "REFRESH_TOKEN_CONTRACT_INVALID" || message === "LOGIN_TOKEN_CONTRACT_INVALID") return true
+  if (message === "AUTH_REFRESH_REJECTED") return true
   return /^BMW_HTTP_(400|401|403|422)$/.test(message)
 }
 
