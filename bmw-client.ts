@@ -428,7 +428,8 @@ function normalizeVehicle(
   const coordinates = state.location?.coordinates
   const latitude = finiteNumber(coordinates?.latitude)
   const longitude = finiteNumber(coordinates?.longitude)
-  // BMW 后台返回的坐标已是纠正过的，直接使用，不做坐标系转换
+  // BMW 后台返回的坐标为 GCJ-02（与 Apple 地图 / 高德底图一致），原样保留；
+  // 免费用户 OSM 瓦片（WGS-84）在 map-snapshot 渲染前再做 GCJ-02 → WGS-84 纠偏
   const location = latitude != null && longitude != null &&
     latitude >= -90 && latitude <= 90 && longitude >= -180 && longitude <= 180
     ? {

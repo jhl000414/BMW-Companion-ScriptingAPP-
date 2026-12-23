@@ -1,4 +1,4 @@
-import { Image, Rectangle, Text, HStack, VStack, ZStack, ImageRenderer, Script, Widget } from "scripting"
+import { Image, Text, HStack, VStack, ZStack, ImageRenderer, Script, Widget } from "scripting"
 import type { VehicleSnapshot } from "./domain"
 import { loadSettings, saveSettings, scriptKeyNamespace } from "./storage"
 
@@ -11,8 +11,8 @@ export function mapSnapshotPath(vin?: string): string {
 
 const MAP_MAX_AGE_MS = 24 * 60 * 60 * 1000
 const MAP_POSITION_EPSILON = 0.0004
-// 地图缓存版本：瓦片源/绘制方式变更时递增，旧缓存自动失效重建（当前 v2 = OSM 瓦片）
-export const MAP_RENDER_VERSION = 2
+// 地图缓存版本：瓦片源/绘制方式变更时递增，旧缓存自动失效重建（当前 v5 = 高德正常配色）
+export const MAP_RENDER_VERSION = 5
 
 // 组件读地图：只有当前车辆 VIN / 位置与上次生成记录一致、且未超过有效期的地图才能用
 export function loadMapImageForSnapshot(snapshot: VehicleSnapshot): UIImage | null {
@@ -48,6 +48,50 @@ function persistMapMeta(vin: string, latitude: number, longitude: number, dark: 
   })
 }
 
+// —— 坐标系转换 ——
+// 宝马后台返回的坐标在国内为 GCJ-02（与高德/Apple 地图一致），而 OpenStreetMap 瓦片为 WGS-84，
+// 直接绘制会偏移几百米（车标落在水里/隔壁小区），所以免费地图渲染前需 GCJ-02 → WGS-84。
+const GCJ_A = 6378245.0
+const GCJ_EE = 0.00669342162296594323
+
+function outOfChina(lat: number, lng: number): boolean {
+  return lng < 73.66 || lng > 135.05 || lat < 3.86 || lat > 53.55
+}
+
+function gcjTransformLat(x: number, y: number): number {
+  let ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * Math.sqrt(Math.abs(x))
+  ret += (20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI)) * 2.0 / 3.0
+  ret += (20.0 * Math.sin(y * Math.PI) + 40.0 * Math.sin(y / 3.0 * Math.PI)) * 2.0 / 3.0
+  ret += (160.0 * Math.sin(y / 12.0 * Math.PI) + 320 * Math.sin(y * Math.PI / 30.0)) * 2.0 / 3.0
+  return ret
+}
+
+function gcjTransformLng(x: number, y: number): number {
+  let ret = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * Math.sqrt(Math.abs(x))
+  ret += (20.0 * Math.sin(6.0 * x * Math.PI) + 20.0 * Math.sin(2.0 * x * Math.PI)) * 2.0 / 3.0
+  ret += (20.0 * Math.sin(x * Math.PI) + 40.0 * Math.sin(x / 3.0 * Math.PI)) * 2.0 / 3.0
+  ret += (150.0 * Math.sin(x / 12.0 * Math.PI) + 300.0 * Math.sin(x / 30.0 * Math.PI)) * 2.0 / 3.0
+  return ret
+}
+
+function gcjDelta(lat: number, lng: number): [number, number] {
+  let dLat = gcjTransformLat(lng - 105.0, lat - 35.0)
+  let dLng = gcjTransformLng(lng - 105.0, lat - 35.0)
+  const radLat = lat / 180.0 * Math.PI
+  let magic = Math.sin(radLat)
+  magic = 1 - GCJ_EE * magic * magic
+  const sqrtMagic = Math.sqrt(magic)
+  dLat = (dLat * 180.0) / ((GCJ_A * (1 - GCJ_EE)) / (magic * sqrtMagic) * Math.PI)
+  dLng = (dLng * 180.0) / (GCJ_A / sqrtMagic * Math.cos(radLat) * Math.PI)
+  return [dLat, dLng]
+}
+
+function gcj02ToWgs84(lat: number, lng: number): { latitude: number; longitude: number } {
+  if (outOfChina(lat, lng)) return { latitude: lat, longitude: lng }
+  const [dLat, dLng] = gcjDelta(lat, lng)
+  return { latitude: lat - dLat, longitude: lng - dLng }
+}
+
 // WGS84 经纬度 → Web 墨卡托瓦片坐标（连续值）
 function lonToX(lon: number, z: number): number {
   return (lon + 180) / 360 * Math.pow(2, z)
@@ -57,7 +101,7 @@ function latToY(lat: number, z: number): number {
   return (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * Math.pow(2, z)
 }
 
-// 免费用户：把 OSM 瓦片拼成地图（亮/暗随系统，暗色叠半透明遮罩），叠加蓝色车标，用 ImageRenderer 渲染成一张图。
+// 免费用户：把地图瓦片拼成地图（国内高德 / 境外 OSM），叠加蓝色车标，用 ImageRenderer 渲染成一张图。
 // 仅在 App(index) 环境执行 —— 组件扩展无 UI 上下文，ImageRenderer 无法渲染。
 export async function renderOpenSourceMap(
   latitude: number,
@@ -68,13 +112,18 @@ export async function renderOpenSourceMap(
   vehicleName = "车辆位置",
 ): Promise<UIImage | null> {
   const z = 16
-  // 使用 OpenStreetMap 标准栅格瓦片（WGS84 对齐、无需 API Key）；
-  // Carto 瓦片现在要求 API Key，会返回带 “API KEY REQUIRED” 水印的占位图。
-  const subdomains = ["a", "b", "c"]
-  const tile = (x: number, y: number) =>
-    `https://${subdomains[Math.abs(x + y) % subdomains.length]}.tile.openstreetmap.org/${z}/${x}/${y}.png`
-  const fx = lonToX(longitude, z)
-  const fy = latToY(latitude, z)
+  // 国内：高德瓦片（中文标注、配色符合国内习惯，无需 API Key；高德与宝马返回的坐标系同为 GCJ-02，无需纠偏）
+  // 境外：回退 OpenStreetMap（WGS-84，需要 GCJ-02 → WGS-84 纠偏）
+  const inChina = !outOfChina(latitude, longitude)
+  const center = inChina ? { latitude, longitude } : gcj02ToWgs84(latitude, longitude)
+  const amapSub = ["1", "2", "3", "4"]
+  const tile = inChina
+    ? (x: number, y: number) =>
+      `https://webrd0${amapSub[Math.abs(x + y) % amapSub.length]}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x=${x}&y=${y}&z=${z}`
+    : (x: number, y: number) =>
+      `https://${["a", "b", "c"][Math.abs(x + y) % 3]}.tile.openstreetmap.org/${z}/${x}/${y}.png`
+  const fx = lonToX(center.longitude, z)
+  const fy = latToY(center.latitude, z)
   const x0 = Math.floor(fx) - 2
   const y0 = Math.floor(fy) - 1
   const cols = 5
@@ -110,13 +159,11 @@ export async function renderOpenSourceMap(
   const cropY = Math.max(0, Math.min(grid.height - height, py - height / 2))
   const cropped = grid.croppedTo({ x: cropX, y: cropY, width, height })
   if (!cropped) return null
-  // 高德风格标签：蓝色圆针（白色小车 + 底部小尾巴）+ 车辆名，居中压在车辆位置
-  const nameColor = dark ? "#FFFFFF" : "#111827"
+  // 地图保持正常配色（不随深色模式变暗/变灰）；标签：蓝色圆针 + 车辆名
+  const nameColor = "#111827"
   return await ImageRenderer.toUIImage(
     <ZStack frame={{ width, height }}>
       <Image image={cropped} resizable scaleToFill frame={{ width, height }} />
-      {/* 深色模式：在亮色 OSM 瓦片上叠一层半透明黑，保证深色组件里的观感与文字可读 */}
-      {dark ? <Rectangle fill="rgba(0,0,0,0.45)" frame={{ width, height }} /> : null}
       <VStack alignment="center" spacing={2} frame={{ width, height }}>
         <ZStack frame={{ width: 46, height: 46 }}>
           <Image systemName="circle.fill" font={46} foregroundStyle="#166DFF" />
@@ -131,7 +178,7 @@ export async function renderOpenSourceMap(
 }
 
 // 刷新车况后自动生成大号组件底部的地图（保存 PNG）。
-// Pro 用户用 Apple MapKit 离屏快照（更精细，支持深浅色）；免费用户用 OpenStreetMap 瓦片拼图 + 车标。
+// Pro 用户用 Apple MapKit 离屏快照（更精细，支持深浅色）；免费用户用高德（国内）/ OpenStreetMap（境外）瓦片拼图 + 车标。
 // 尺寸与地理范围保持 620×440 + 0.0008 正方形（组件显示宽高不变）。
 export async function refreshMapSnapshot(
   latitude: number,
