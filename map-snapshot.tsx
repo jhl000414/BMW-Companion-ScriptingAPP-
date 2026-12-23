@@ -11,8 +11,8 @@ export function mapSnapshotPath(vin?: string): string {
 
 const MAP_MAX_AGE_MS = 24 * 60 * 60 * 1000
 const MAP_POSITION_EPSILON = 0.0004
-// 地图缓存版本：瓦片源/绘制方式变更时递增，旧缓存自动失效重建（当前 v7 = 高德瓦片 + 夜间深蓝配色）
-export const MAP_RENDER_VERSION = 7
+// 地图缓存版本：瓦片源/绘制方式变更时递增，旧缓存自动失效重建（当前 v8 = 高德瓦片 + 夜间方案 E 配色）
+export const MAP_RENDER_VERSION = 8
 
 // 组件读地图：只有当前车辆 VIN / 位置与上次生成记录一致、且未超过有效期的地图才能用
 export function loadMapImageForSnapshot(snapshot: VehicleSnapshot): UIImage | null {
@@ -159,20 +159,32 @@ export async function renderOpenSourceMap(
   const cropY = Math.max(0, Math.min(grid.height - height, py - height / 2))
   const cropped = grid.croppedTo({ x: cropX, y: cropY, width, height })
   if (!cropped) return null
-  // 昼夜：白天用高德正常配色；夜间把高德浅色瓦片重上色为深蓝夜间配色（反色 + 深蓝 screen，保留中文标注可读）
+  // 昼夜：白天用高德正常配色；夜间把高德浅色瓦片重上色为深蓝夜间配色（方案 E：反色 → color 混合深蓝 + 降饱和）
   const nameColor = dark ? "#FFFFFF" : "#111827"
-  const mapLayer = dark ? (
-    <ZStack frame={{ width, height }} compositingGroup>
-      <Image image={cropped} resizable scaleToFill frame={{ width, height }} />
-      <Rectangle fill="#FFFFFF" frame={{ width, height }} blendMode="difference" />
-      <Rectangle fill="#1D3B6E" opacity={0.9} frame={{ width, height }} blendMode="screen" />
-    </ZStack>
-  ) : (
-    <Image image={cropped} resizable scaleToFill frame={{ width, height }} />
-  )
+  let mapImage: UIImage | null = cropped
+  if (dark) {
+    // 第一步：反色得到深色底图
+    const inverted = await ImageRenderer.toUIImage(
+      <ZStack frame={{ width, height }} compositingGroup>
+        <Image image={cropped} resizable scaleToFill frame={{ width, height }} />
+        <Rectangle fill="#FFFFFF" frame={{ width, height }} blendMode="difference" />
+      </ZStack>,
+      { scale: 1 },
+    )
+    if (!inverted) return null
+    // 第二步：color 混合深蓝（保留亮度，只换色相）+ 降饱和，得到高德夜景风格的深蓝地图
+    mapImage = await ImageRenderer.toUIImage(
+      <ZStack frame={{ width, height }} compositingGroup saturation={0.6}>
+        <Image image={inverted} resizable scaleToFill frame={{ width, height }} />
+        <Rectangle fill="#2A477E" frame={{ width, height }} blendMode="color" />
+      </ZStack>,
+      { scale: 1 },
+    )
+    if (!mapImage) return null
+  }
   return await ImageRenderer.toUIImage(
     <ZStack frame={{ width, height }}>
-      {mapLayer}
+      <Image image={mapImage} resizable scaleToFill frame={{ width, height }} />
       <VStack alignment="center" spacing={2} frame={{ width, height }}>
         <ZStack frame={{ width: 46, height: 46 }}>
           <Image systemName="circle.fill" font={46} foregroundStyle="#166DFF" />
