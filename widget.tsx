@@ -113,9 +113,9 @@ function deepLink(route: "overview" | "status" | "location"): string {
 // 组件刷新失败标志：刷新失败时沿用旧数据，但界面需明确提示（刷新失败/旧数据）
 let WIDGET_REFRESH_FAILED = false
 
-// 统一时间口径：优先车辆上报时间，没有时回退到本地拉取时间
+// 统一时间口径：组件里的“更新时间”指最近一次刷新时间（fetchedAt），像普通 App 一样显示“18:05更新”
 function syncTimeText(snapshot: VehicleSnapshot): string {
-  return formatSyncTime(snapshot.vehicleObservedAt ?? snapshot.fetchedAt)
+  return formatSyncTime(snapshot.fetchedAt)
 }
 
 function fuelLevelText(snapshot: VehicleSnapshot): string {

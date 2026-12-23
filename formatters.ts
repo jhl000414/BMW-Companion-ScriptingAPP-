@@ -13,6 +13,19 @@ export function formatRelativeTime(iso?: string, now = Date.now()): string {
   return `${Math.round(hours / 24)} 天前`
 }
 
+// 刷新时间展示（像普通 App）：刚刚更新 / 5 分钟前更新 / 2 小时前更新 / 超过 1 天显示日期时间
+export function formatUpdatedTime(iso?: string, now = Date.now()): string {
+  if (!iso) return "更新时间未知"
+  const timestamp = Date.parse(iso)
+  if (!Number.isFinite(timestamp)) return "更新时间未知"
+  const minutes = Math.max(0, Math.round((now - timestamp) / 60000))
+  if (minutes < 1) return "刚刚更新"
+  if (minutes < 60) return `${minutes} 分钟前更新`
+  const hours = Math.round(minutes / 60)
+  if (hours < 24) return `${hours} 小时前更新`
+  return formatSyncTime(iso)
+}
+
 // 车辆最近同步时间：当天显示 HH:mm更新，跨天显示 MM-dd HH:mm更新。
 export function formatSyncTime(iso?: string, now = new Date()): string {
   if (!iso) return ""
@@ -134,10 +147,8 @@ export function doorWindowStatus(snapshot: VehicleSnapshot): { safe: boolean; te
 // 锁车、四门四窗、天窗/引擎盖/后备箱、胎压、告警、数据新鲜度，任一未知/异常/过期都不算安全
 export function safetySummary(snapshot: VehicleSnapshot, now = Date.now()): { safe: boolean; text: string } {
   if (getFreshness(snapshot, now) !== "fresh") {
-    // 数据不是最新：不显示“已过期”，而是展示相对更新时间（安全判断仍为 false，不显示 ALL GOOD）
-    const observed = snapshot.vehicleObservedAt ?? snapshot.fetchedAt
-    const rel = formatRelativeTime(observed, now)
-    return { safe: false, text: rel === "刚刚" ? "刚刚更新" : `${rel}更新` }
+    // 数据不是最新：不显示“已过期”，用中性提示（安全判断仍为 false，不显示 ALL GOOD）
+    return { safe: false, text: "数据待更新" }
   }
   const access = snapshot.access
   if (access.lock === "unknown") return { safe: false, text: "锁车状态未知" }

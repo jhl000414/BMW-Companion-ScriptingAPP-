@@ -46,6 +46,7 @@ import {
   doorWindowStatus,
   formatRelativeTime,
   formatSyncTime,
+  formatUpdatedTime,
   freshnessColor,
   freshnessLabel,
   fuelPercentOf,
@@ -359,9 +360,10 @@ function VehicleHeader({ snapshot, refreshing = false, refreshResult = null }: {
   refreshing?: boolean
   refreshResult?: "success" | "failure" | null
 }) {
-  const freshness = getFreshness(snapshot)
-  // 状态胶囊：刷新中显示“正在获取车况”，否则显示最近一次刷新结果（已更新/刷新失败），
-  // 没有刷新记录时按数据新鲜度显示（数据最新等）。
+  // 刷新时间：按 App 习惯展示（刚刚更新 / N 分钟前更新 / N 小时前更新 / 日期时间），基于最近一次刷新时间 fetchedAt
+  const fetchedMs = Date.parse(snapshot.fetchedAt)
+  const fetchedAgeMinutes = Number.isFinite(fetchedMs) ? Math.max(0, (Date.now() - fetchedMs) / 60000) : Number.POSITIVE_INFINITY
+  const refreshFresh = fetchedAgeMinutes <= (loadSettings().freshnessMinutes ?? 15)
   let pillIcon: string
   let pillTitle: string
   let pillColor: string
@@ -380,12 +382,9 @@ function VehicleHeader({ snapshot, refreshing = false, refreshResult = null }: {
     pillTitle = "刷新失败"
     pillColor = "#FF453A"
   } else {
-    // 不显示“已过期”这类文案：统一用“多久之前更新”的相对时间表达（刚刚更新 / 5 分钟前更新 / 2 小时前更新）
-    const observed = snapshot.vehicleObservedAt ?? snapshot.fetchedAt
-    const rel = formatRelativeTime(observed)
-    pillIcon = freshness === "fresh" ? "checkmark.circle.fill" : "clock.fill"
-    pillTitle = rel === "刚刚" ? "刚刚更新" : `${rel}更新`
-    pillColor = freshness === "fresh" ? "#30D158" : freshness === "stale" ? "#FF9F0A" : "#8E8E93"
+    pillIcon = refreshFresh ? "checkmark.circle.fill" : "clock.fill"
+    pillTitle = formatUpdatedTime(snapshot.fetchedAt)
+    pillColor = refreshFresh ? "#30D158" : "#8E8E93"
   }
   const brand = snapshot.identity.brand?.toLowerCase() === "mini" ? "MINI" : "BMW"
   return (
@@ -404,12 +403,10 @@ function VehicleHeader({ snapshot, refreshing = false, refreshResult = null }: {
       </HStack>
       <HStack spacing={8}>
         <StatusPill icon={pillIcon} title={pillTitle} color={pillColor} spinning={pillSpinning} />
-        <Text font="caption" foregroundStyle="tertiaryLabel">
-          {formatRelativeTime(snapshot.fetchedAt)} · {sourceLabel(snapshot)}
-        </Text>
+        <Text font="caption" foregroundStyle="tertiaryLabel">{sourceLabel(snapshot)}</Text>
       </HStack>
       <Text font="caption" foregroundStyle="tertiaryLabel">
-        最近同步 {formatSyncTime(snapshot.vehicleObservedAt) || "未知"}
+        车辆上报 {formatSyncTime(snapshot.vehicleObservedAt).replace(/更新$/, "") || "未知"}
       </Text>
     </VStack>
   )
