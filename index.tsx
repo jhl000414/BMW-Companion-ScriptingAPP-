@@ -380,9 +380,12 @@ function VehicleHeader({ snapshot, refreshing = false, refreshResult = null }: {
     pillTitle = "刷新失败"
     pillColor = "#FF453A"
   } else {
+    // 不显示“已过期”这类文案：统一用“多久之前更新”的相对时间表达（刚刚更新 / 5 分钟前更新 / 2 小时前更新）
+    const observed = snapshot.vehicleObservedAt ?? snapshot.fetchedAt
+    const rel = formatRelativeTime(observed)
     pillIcon = freshness === "fresh" ? "checkmark.circle.fill" : "clock.fill"
-    pillTitle = freshnessLabel(freshness)
-    pillColor = freshnessColor(freshness)
+    pillTitle = rel === "刚刚" ? "刚刚更新" : `${rel}更新`
+    pillColor = freshness === "fresh" ? "#30D158" : freshness === "stale" ? "#FF9F0A" : "#8E8E93"
   }
   const brand = snapshot.identity.brand?.toLowerCase() === "mini" ? "MINI" : "BMW"
   return (

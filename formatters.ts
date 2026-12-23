@@ -133,7 +133,12 @@ export function doorWindowStatus(snapshot: VehicleSnapshot): { safe: boolean; te
 // 统一安全判断：首页、桌面组件（ALL GOOD）、锁屏组件、快捷指令共用
 // 锁车、四门四窗、天窗/引擎盖/后备箱、胎压、告警、数据新鲜度，任一未知/异常/过期都不算安全
 export function safetySummary(snapshot: VehicleSnapshot, now = Date.now()): { safe: boolean; text: string } {
-  if (getFreshness(snapshot, now) !== "fresh") return { safe: false, text: "车况数据已过期" }
+  if (getFreshness(snapshot, now) !== "fresh") {
+    // 数据不是最新：不显示“已过期”，而是展示相对更新时间（安全判断仍为 false，不显示 ALL GOOD）
+    const observed = snapshot.vehicleObservedAt ?? snapshot.fetchedAt
+    const rel = formatRelativeTime(observed, now)
+    return { safe: false, text: rel === "刚刚" ? "刚刚更新" : `${rel}更新` }
+  }
   const access = snapshot.access
   if (access.lock === "unknown") return { safe: false, text: "锁车状态未知" }
   if (access.lock !== "locked") return { safe: false, text: "车辆未锁" }
