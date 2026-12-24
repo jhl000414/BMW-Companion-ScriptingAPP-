@@ -46,7 +46,6 @@ import {
   batteryPercentOf,
   chargingLabel,
   consumptionDisplay,
-  consumptionUnavailableText,
   displayAddress,
   doorWindowStatus,
   formatRelativeTime,
@@ -366,9 +365,7 @@ function EnergyHero({ snapshot }: { snapshot: VehicleSnapshot }) {
               </Text>
             </HStack>
           </VStack>
-        ) : (
-          <Text font="caption2" foregroundStyle="secondaryLabel" lineLimit={1}>{consumptionUnavailableText(snapshot)}</Text>
-        )}
+        ) : null}
       </VStack>
       {carImage ? (
         <Image

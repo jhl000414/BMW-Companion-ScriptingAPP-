@@ -10,7 +10,7 @@
   },
   "color" : "#166DFF",
   "entry" : "index.tsx",
-  "version" : "0.6.16",
+  "version" : "0.6.17",
   "icon" : "car.side.fill",
   "runInApp" : false,
   "name" : "BMW MINI Linker",

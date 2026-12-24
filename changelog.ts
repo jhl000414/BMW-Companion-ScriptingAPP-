@@ -1,5 +1,5 @@
 // 版本号与更新日志（用于「更新展示」sheet 与设置页版本号）
-export const CURRENT_VERSION = "0.6.16"
+export const CURRENT_VERSION = "0.6.17"
 
 export interface VersionNote {
   version: string
@@ -10,6 +10,13 @@ export interface VersionNote {
 // 按新→旧排列，最多保留近 5 条（slice 兜底，超出自动截断；发版时也建议删除最旧条目）。
 // 新增版本时在顶部加一条，并把 CURRENT_VERSION 同步更新。
 export const CHANGELOG: VersionNote[] = [
+  {
+    version: "0.6.17",
+    title: "隐藏缺失油耗",
+    notes: [
+      "读取不到油耗（如未开启行程数据）时，首页和桌面组件直接隐藏油耗项，不再显示占位提示。",
+    ],
+  },
   {
     version: "0.6.16",
     title: "行程数据提示",

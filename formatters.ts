@@ -280,12 +280,6 @@ export function consumptionDisplay(
   return undefined
 }
 
-// 能耗取不到时的提示文案：接口明确告知行程数据未开启时，引导用户去 App/车机打开
- export function consumptionUnavailableText(snapshot: VehicleSnapshot): string {
-  const status = snapshot.energy.consumptionStatus?.trim().toLowerCase() ?? ""
-  if (status === "triphistorynotactive") return "行程数据未开启"
-  return "能耗不可用"
-}
 
 export function chargingLabel(state: ChargingState): string {
   switch (state) {
