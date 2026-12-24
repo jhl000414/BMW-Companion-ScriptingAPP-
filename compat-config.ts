@@ -7,9 +7,9 @@ export const BMW_CLIENT = {
 
 export const BMW_HOST = "https://myprofile.bmw.com.cn"
 
-// 第三方登录辅助服务（非 BMW 官方，与 BMWxiaozujian.js 共用）：服务端代为完成
-// 官方登录协议里的风控 / 滑块 / nonce 计算；车辆数据仍直连 BMW_HOST。
-export const AUTH_SERVICE_HOST = "https://106.53.206.145"
+// Bimmer 3.0.1 的匿名 Approov 接口：只用于获取 BMW 风控 token，
+// 不接收手机号、短信验证码或 BMW 登录凭证。
+export const BIMMER_API_HOST = "https://projectb-api.widgetc.cn"
 
 export const BMW_HEADERS: Record<string, string> = {
   "content-type": "application/json; charset=utf-8",
@@ -17,8 +17,6 @@ export const BMW_HEADERS: Record<string, string> = {
   "x-user-agent": BMW_CLIENT.userAgent,
   "accept-language": "zh-CN",
   "user-agent": BMW_CLIENT.dartUserAgent,
-  // 新版登录辅助服务要求宝马请求也携带 x-app-key（与 BMWxiaozujian.js 1.0.54 一致）
-  "x-app-key": "lsp-k-65cc466642fa3d55",
 }
 
 // 车联网接口用 x-user-agent 里的品牌标识（bmw / mini）过滤车辆数据。

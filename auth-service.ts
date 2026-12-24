@@ -1,21 +1,29 @@
 import { fetch } from "scripting"
-import { AUTH_SERVICE_HOST } from "./compat-config"
+import { BIMMER_API_HOST, BMW_HOST } from "./compat-config"
 import { scriptKeyNamespace } from "./storage"
 
-// —— 第三方登录辅助服务（非 BMW 官方，与 BMWxiaozujian.js 共用）——
-// v2 接口需要签名请求头（x-app-key / x-client / x-client-ver / x-timestamp / x-nonce / x-sign / x-device-id）
-// 流程：发短信（/api/v2/auth/send-sms）→ 提交验证码（/api/v2/auth/login-sms）→ 刷新（/api/v2/auth/refresh）
-// 拿到 access_token 之后，车辆数据等仍然直连宝马官方服务器（myprofile.bmw.com.cn）。
-// 注意：手机号、短信验证码、登录凭证会经过该服务，因此登录前单独征得用户同意。
+// —— 登录：Bimmer 3.0.1 Approov + 直连 BMW 官方 ——
+// 登录、发送短信、刷新 token 都直接请求 myprofile.bmw.com.cn；
+// 只有获取匿名 Approov 风控 token 时才连接 projectb-api.widgetc.cn，
+// 该请求不包含手机号、短信验证码或 BMW 登录凭证。
+// 旧版第三方服务（106.53.206.145）不再参与登录。
 
-const XZ_APP_KEY = "lsp-k-65cc466642fa3d55"
-const XZ_SIGN_SECRET = "xz-hmac-0e5901be3eb55d35ed8dea3ed757b5931ee9406e"
-const XZ_CLIENT = "bmw-widget"
-const XZ_CLIENT_VERSION = "1.0.54"
+const BIMMER_APP_VERSION = "3.0.1"
+const BIMMER_APP_VERSION_CODE = "3000101"
+const BIMMER_BOOT_PATH = `/v1/app/boot?platform=android&version=${BIMMER_APP_VERSION}&versionCode=${BIMMER_APP_VERSION_CODE}`
+const BIMMER_APPROOV_PATH = "/v1/mybmw/approov"
+const BIMMER_HTTP_USER_AGENT = "okhttp/4.12.0"
+const BIMMER_OAUTH_USER_AGENT = "android(29);bmw;6.11.1(56327);cn"
+// 从 Bimmer 3.0.1 的本地字节数组还原；仅用于计算 Approov 请求签名和响应解密。
+const BIMMER_READ_KEY = "pb-approov-read-QmkXdr23EUybw3yjKp0Gv8ICup8"
+// boot 接口不可用时的最后兜底 x/correlation 对。
+const BIMMER_FALLBACK_X = "2cbf8bfb3e1dcbb5951d2d0421476879de1695df0d1a26e560e494ff04e12f5c;292255a6-e6e7-4d3a-a22e-c0a47b7b144f"
 
 export interface AuthServiceGrant {
   refreshToken: string
   gcid: string
+  accessToken?: string
+  expiresInSeconds?: number
 }
 
 export interface AuthServiceTokens {
@@ -24,94 +32,34 @@ export interface AuthServiceTokens {
   expiresInSeconds?: number
 }
 
-interface AuthServiceEnvelope {
-  ok?: unknown
-  message?: unknown
-  ticket?: unknown
-  refreshToken?: unknown
+interface RawTokenData {
+  access_token?: unknown
   refresh_token?: unknown
   gcid?: unknown
-  access_token?: unknown
-  accessToken?: unknown
-  deviceToken?: unknown
-  reason?: unknown
   expires_in?: unknown
-  expiresIn?: unknown
+}
+
+interface BimmerXPair {
+  x: string
+  correlation: string
+}
+
+interface CaptchaChallenge {
+  verifyId: string
+  mobile: string
 }
 
 // —— 同意记录 ——
 const NS = scriptKeyNamespace()
 export const LOGIN_CONSENT_KEY = `bmw.companion.v2.${NS}.nonceConsent`
 const SHARED = { shared: true }
-const DEVICE_ID_KEY = `bmw.companion.v2.${NS}.xzDeviceId`
-const DEVICE_TOKEN_KEY = `bmw.companion.v2.${NS}.xzDeviceToken`
-
-function randomHex(length: number): string {
-  const chars = "0123456789abcdef"
-  let out = ""
-  while (out.length < length) out += chars[Math.floor(Math.random() * 16)]
-  return out.slice(0, length)
-}
-
-// 设备 ID：生成后保存在本地（共享存储，App/组件共用）
-function xzDeviceId(): string {
-  let value: unknown = undefined
-  try { value = Storage.get(DEVICE_ID_KEY, SHARED) } catch {}
-  if (typeof value !== "string" || !/^[a-f0-9]{32}$/.test(value)) {
-    value = randomHex(32)
-    try { Storage.set(DEVICE_ID_KEY, value, SHARED) } catch {}
-  }
-  return value as string
-}
-
-// 设备令牌：登录/刷新响应里下发（deviceToken），随请求头 x-device-token 回传
-function xzDeviceToken(): string {
-  try {
-    const value = Storage.get(DEVICE_TOKEN_KEY, SHARED)
-    return typeof value === "string" ? value : ""
-  } catch { return "" }
-}
-
-function saveDeviceToken(value: unknown): void {
-  if (typeof value === "string" && value.trim()) {
-    try { Storage.set(DEVICE_TOKEN_KEY, value.trim(), SHARED) } catch {}
-  }
-}
-
-function hmacSha256Hex(secret: string, message: string): string {
-  const key = Data.fromString(secret)
-  const msg = Data.fromString(message)
-  if (!key || !msg) throw new Error("AUTH_SIGN_FAILED")
-  return Crypto.hmacSHA256(msg, key).toHexString()
-}
-
-// 签名串：timestamp\nnonce\npath\nbody\ndeviceId\ndeviceToken
-function authSignHeaders(path: string, payload: string): Record<string, string> {
-  const timestamp = String(Date.now())
-  const nonce = randomHex(32) + randomHex(8)
-  const deviceId = xzDeviceId()
-  const deviceToken = xzDeviceToken()
-  const sign = hmacSha256Hex(XZ_SIGN_SECRET, `${timestamp}\n${nonce}\n${path}\n${payload}\n${deviceId}\n${deviceToken}`)
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json; charset=utf-8",
-    "x-app-key": XZ_APP_KEY,
-    "x-client": XZ_CLIENT,
-    "x-client-ver": XZ_CLIENT_VERSION,
-    "x-timestamp": timestamp,
-    "x-nonce": nonce,
-    "x-sign": sign,
-    "x-device-id": deviceId,
-  }
-  if (deviceToken) headers["x-device-token"] = deviceToken
-  return headers
-}
 
 export function getLoginDisclosure(): { providerId: string; host: string; message: string } {
   return {
-    providerId: "auth-service",
-    host: AUTH_SERVICE_HOST,
+    providerId: "bimmer-approov",
+    host: BIMMER_API_HOST,
     message:
-      "登录与令牌刷新需要连接第三方登录辅助服务（非 BMW 官方，地址 106.53.206.145）代为完成短信验证与刷新，过程中会把手机号、短信验证码和登录凭证发送到该服务，可能留下访问记录。",
+      "登录与刷新 token 需要向 Bimmer（projectb-api.widgetc.cn，非 BMW 官方）请求匿名 Approov 风控 token；该请求不会发送手机号、短信验证码或 BMW 登录凭证。手机号、短信验证码、登录与刷新请求仍直接发送给宝马官方。Bimmer 接口仍能看到 IP 与请求元数据。",
   }
 }
 
@@ -121,7 +69,7 @@ export interface LoginConsentRecord {
   disclosureVersion: 2
   acceptedAt: string
   acceptedHost: string
-  dataClasses: ["mobile", "sms-code", "refresh-token", "ip-and-request-metadata"]
+  dataClasses: ["ip-and-request-metadata"]
 }
 
 export function loadLoginConsent(): LoginConsentRecord | null {
@@ -143,97 +91,409 @@ export function grantLoginConsent(): LoginConsentRecord {
     disclosureVersion: 2,
     acceptedAt: new Date().toISOString(),
     acceptedHost: disclosure.host,
-    dataClasses: ["mobile", "sms-code", "refresh-token", "ip-and-request-metadata"],
+    dataClasses: ["ip-and-request-metadata"],
   }
   Storage.set(LOGIN_CONSENT_KEY, record, SHARED)
   return record
 }
 
-// —— 接口调用 ——
-function serviceRejection(code: string, envelope: AuthServiceEnvelope): Error {
-  const error = new Error(code) as Error & { serverMessage?: string }
-  if (typeof envelope.message === "string" && envelope.message.trim()) {
-    error.serverMessage = envelope.message.trim().slice(0, 120)
-    console.warn(`登录辅助服务拒绝（${code}）：${error.serverMessage}`)
+function dataFromString(value: string): Data {
+  const data = Data.fromString(value)
+  if (!data) throw new Error("DATA_ENCODING_FAILED")
+  return data
+}
+
+function randomHex(byteCount: number): string {
+  return Crypto.generateSymmetricKey(byteCount * 8).toHexString().slice(0, byteCount * 2)
+}
+
+function hmacSHA256Hex(key: string, message: string): string {
+  return Crypto.hmacSHA256(dataFromString(message), dataFromString(key)).toHexString()
+}
+
+function requireSuccessData<T>(value: unknown, operation: string): T {
+  const result = value as { code?: unknown; data?: unknown; description?: unknown }
+  if (result?.code !== 200 || result.data == null) {
+    throw new Error(`${operation}_REJECTED`)
+  }
+  return result.data as T
+}
+
+function bmwHTTPError(status: number, value: unknown, path: string): Error {
+  const description = (value as { description?: unknown } | null)?.description
+  const error = new Error(`BMW_HTTP_${status}`) as Error & { serverMessage?: string }
+  if (typeof description === "string" && description.trim()) {
+    error.serverMessage = description.trim().slice(0, 200)
+    console.warn(`BMW HTTP ${status} @ ${path}:`, error.serverMessage)
   }
   return error
 }
 
-async function authServicePost(
-  path: string,
-  body: Record<string, unknown>,
-  operation: string,
-): Promise<AuthServiceEnvelope> {
-  const payload = JSON.stringify(body ?? {})
-  const headers = authSignHeaders(path, payload)
-  let response
-  try {
-    response = await fetch(`${AUTH_SERVICE_HOST}${path}`, {
-      method: "POST",
-      headers,
-      body: payload,
-      timeout: 20,
-      debugLabel: `BMW auth service ${path}`,
-    })
-  } catch (error) {
-    console.warn(`登录辅助服务连接失败：${error instanceof Error ? error.message : String(error)}`)
-    throw new Error("AUTH_SERVICE_UNREACHABLE")
-  }
+async function fetchText(url: string, init: {
+  method?: string
+  headers?: Record<string, string>
+  body?: string
+  timeout?: number
+  debugLabel?: string
+}) {
+  const response = await fetch(url, {
+    method: init.method ?? "GET",
+    headers: init.headers,
+    body: init.body,
+    timeout: init.timeout ?? 20,
+    debugLabel: init.debugLabel,
+  })
   const text = await response.text()
-  if (text.length > 200_000) throw new Error("AUTH_SERVICE_RESPONSE_TOO_LARGE")
-  let value: AuthServiceEnvelope
+  if (text.length > 2_000_000) throw new Error("BMW_RESPONSE_TOO_LARGE")
+  let value: unknown = null
   try {
-    value = JSON.parse(text) as AuthServiceEnvelope
+    value = JSON.parse(text)
   } catch {
-    throw new Error(`AUTH_SERVICE_NON_JSON_${response.status}`)
+    // 留给调用方按 HTTP 状态给出可读错误。
   }
-  // 服务端可在任一步骤下发/轮换 deviceToken
-  saveDeviceToken(value.deviceToken)
-  if (!response.ok) {
-    // 限流或服务故障不能证明登录已失效。
-    if (operation === "REFRESH" && ![400, 401, 403].includes(response.status)) {
-      throw new Error("AUTH_SERVICE_UNREACHABLE")
+  return { response, text, value }
+}
+
+// —— Bimmer boot x/correlation ——
+let bimmerXCache: { pair: BimmerXPair; expiresAt: number } | null = null
+
+function fallbackBimmerXPair(): BimmerXPair {
+  const [x, correlation] = BIMMER_FALLBACK_X.split(";")
+  return { x, correlation }
+}
+
+async function getBimmerXPair(): Promise<BimmerXPair> {
+  const now = Date.now()
+  if (bimmerXCache && now < bimmerXCache.expiresAt) return bimmerXCache.pair
+  try {
+    const { response, value } = await fetchText(`${BIMMER_API_HOST}${BIMMER_BOOT_PATH}`, {
+      headers: {
+        "x-app-version": BIMMER_APP_VERSION,
+        "user-agent": BIMMER_HTTP_USER_AGENT,
+      },
+      timeout: 15,
+      debugLabel: "Bimmer boot",
+    })
+    if (response.ok && value && typeof value === "object") {
+      const list = (value as { xList?: unknown }).xList
+      if (Array.isArray(list) && typeof list[0] === "string" && list[0].includes(";")) {
+        const [x, correlation] = list[0].split(";")
+        const pair = { x, correlation }
+        bimmerXCache = { pair, expiresAt: now + 30 * 60_000 }
+        return pair
+      }
     }
-    throw serviceRejection(`${operation}_REJECTED`, value)
+  } catch (error) {
+    console.warn("Bimmer boot 获取失败，使用备用风控头：", error instanceof Error ? error.message : String(error))
   }
+  const pair = fallbackBimmerXPair()
+  bimmerXCache = { pair, expiresAt: now + 5 * 60_000 }
+  return pair
+}
+
+// —— Bimmer 匿名 Approov token（约 60 秒有效） ——
+let approovCache: { token: string; expiresAt: number } | null = null
+
+async function getBimmerApproovToken(): Promise<string> {
+  const now = Date.now()
+  if (approovCache && now < approovCache.expiresAt - 5_000) return approovCache.token
+
+  const timestamp = String(now)
+  const random = randomHex(16)
+  const signature = hmacSHA256Hex(
+    BIMMER_READ_KEY,
+    `GET\n/mybmw/approov\n${timestamp}\n${random}`,
+  )
+  let result: Awaited<ReturnType<typeof fetchText>>
+  try {
+    result = await fetchText(`${BIMMER_API_HOST}${BIMMER_APPROOV_PATH}`, {
+      headers: {
+        "x-pb-ts": timestamp,
+        "x-pb-rnd": random,
+        "x-pb-sign": signature,
+        "user-agent": BIMMER_HTTP_USER_AGENT,
+        "accept": "application/json",
+      },
+      timeout: 15,
+      debugLabel: "Bimmer Approov",
+    })
+  } catch {
+    throw new Error("BIMMER_APPROOV_UNREACHABLE")
+  }
+  if (!result.response.ok) throw new Error(`BIMMER_APPROOV_HTTP_${result.response.status}`)
+  const payload = result.value as { data?: unknown; expiresAt?: unknown } | null
+  if (!payload || typeof payload.data !== "string" || !payload.data) {
+    throw new Error("BIMMER_APPROOV_RESPONSE_INVALID")
+  }
+
+  const blob = Data.fromBase64String(payload.data)
+  if (!blob) throw new Error("BIMMER_APPROOV_DECRYPT_FAILED")
+  const responseKey = Crypto.hmacSHA256(
+    dataFromString(`resp\n${timestamp}\n${random}`),
+    dataFromString(BIMMER_READ_KEY),
+  )
+  const plain = Crypto.decryptAESGCM(blob, responseKey)
+  if (!plain) throw new Error("BIMMER_APPROOV_DECRYPT_FAILED")
+  const token = plain.toDecodedString("utf8")
+  if (!token) throw new Error("BIMMER_APPROOV_DECRYPT_FAILED")
+
+  const expiresAt = Number(payload.expiresAt)
+  approovCache = {
+    token,
+    expiresAt: Number.isFinite(expiresAt) && expiresAt > now ? expiresAt : now + 50_000,
+  }
+  return token
+}
+
+async function getBimmerHeaders(extra?: Record<string, string>): Promise<Record<string, string>> {
+  const [approov, pair] = await Promise.all([getBimmerApproovToken(), getBimmerXPair()])
+  return {
+    "content-type": "application/json",
+    "accept": "application/json",
+    "x-user-agent": BIMMER_OAUTH_USER_AGENT,
+    "approov-token": approov,
+    "x": pair.x,
+    "x-correlation-id": pair.correlation,
+    "bmw-correlation-id": pair.correlation,
+    "accept-language": "zh-CN",
+    "x-raw-locale": "zh-CN",
+    "user-agent": BIMMER_HTTP_USER_AGENT,
+    ...extra,
+  }
+}
+
+async function bmwRequest(
+  path: string,
+  init: { method?: string; headers?: Record<string, string>; body?: string },
+): Promise<unknown> {
+  const headers = await getBimmerHeaders(init.headers)
+  let result: Awaited<ReturnType<typeof fetchText>>
+  try {
+    result = await fetchText(`${BMW_HOST}${path}`, {
+      method: init.method ?? "GET",
+      headers,
+      body: init.body,
+      timeout: 25,
+      debugLabel: `BMW ${path}`,
+    })
+  } catch {
+    throw new Error("BIMMER_BMW_UNREACHABLE")
+  }
+  const { response, text, value } = result
+  if (!response.ok) throw bmwHTTPError(response.status, value, path)
+  if (value == null) throw new Error(`BMW_NON_JSON_${response.status}`)
   return value
 }
 
-// 发送短信验证码，返回服务端签发的 ticket（提交验证码时回传）
+// —— 滑块验证码（Bimmer 3.0.1 与旧版直连登录共用） ——
+function randomCaptchaX(): string {
+  return (0.05 + Math.random() * 0.8).toFixed(2)
+}
+
+function findCaptchaPosition(base64: string): string {
+  if (base64.length > 2_000_000) throw new Error("CAPTCHA_IMAGE_TOO_LARGE")
+  const image = UIImage.fromBase64String(base64)
+  if (!image) throw new Error("CAPTCHA_IMAGE_INVALID")
+  try {
+    if (typeof (image as any).getPixelData === "function") {
+      return findCaptchaPositionFromPixels(image)
+    }
+    if (typeof (image as any).pixelColor === "function") {
+      return findCaptchaPositionBySampling(image)
+    }
+  } catch (error) {
+    console.warn("验证码像素识别失败，使用随机位置兜底：", error instanceof Error ? error.message : String(error))
+  }
+  return randomCaptchaX()
+}
+
+const CAPTCHA_BLOCK_WIDTH = 15
+const CAPTCHA_BLOCK_HEIGHT = 75
+const CAPTCHA_TARGET = [220, 230, 221]
+const CAPTCHA_TOLERANCE = 15
+
+function captchaColorMatches(r: number, g: number, b: number): boolean {
+  return Math.abs(r - CAPTCHA_TARGET[0]) <= CAPTCHA_TOLERANCE &&
+    Math.abs(g - CAPTCHA_TARGET[1]) <= CAPTCHA_TOLERANCE &&
+    Math.abs(b - CAPTCHA_TARGET[2]) <= CAPTCHA_TOLERANCE
+}
+
+function findCaptchaPositionFromPixels(image: UIImage): string {
+  const pixelData = image.getPixelData()
+  if (!pixelData) throw new Error("CAPTCHA_IMAGE_INVALID")
+  const bytes = pixelData.data.toUint8Array()
+  if (!bytes) throw new Error("CAPTCHA_IMAGE_INVALID")
+
+  const { width, height } = pixelData
+  if (width < 50 || height < 75 || width > 2_000 || height > 2_000 || bytes.length !== width * height * 4) {
+    throw new Error("CAPTCHA_IMAGE_DIMENSIONS_INVALID")
+  }
+  const matchesTarget = (x: number, y: number): boolean => {
+    const offset = (y * width + x) * 4
+    return captchaColorMatches(bytes[offset], bytes[offset + 1], bytes[offset + 2])
+  }
+
+  for (let y = 0; y < height - CAPTCHA_BLOCK_HEIGHT; y += 1) {
+    for (let x = 0; x < width - CAPTCHA_BLOCK_WIDTH; x += 1) {
+      if (!matchesTarget(x, y) ||
+          !matchesTarget(x + CAPTCHA_BLOCK_WIDTH - 1, y) ||
+          !matchesTarget(x, y + CAPTCHA_BLOCK_HEIGHT - 1) ||
+          !matchesTarget(x + CAPTCHA_BLOCK_WIDTH - 1, y + CAPTCHA_BLOCK_HEIGHT - 1) ||
+          !matchesTarget(x + Math.floor(CAPTCHA_BLOCK_WIDTH / 2), y + Math.floor(CAPTCHA_BLOCK_HEIGHT / 2))) {
+        continue
+      }
+      let found = true
+      for (let dy = 0; dy < CAPTCHA_BLOCK_HEIGHT && found; dy += 1) {
+        for (let dx = 0; dx < CAPTCHA_BLOCK_WIDTH; dx += 1) {
+          if (!matchesTarget(x + dx, y + dy)) {
+            found = false
+            break
+          }
+        }
+      }
+      if (found) return ((x - 26) / width).toFixed(2)
+    }
+  }
+  throw new Error("CAPTCHA_POSITION_NOT_FOUND")
+}
+
+function findCaptchaPositionBySampling(image: UIImage): string {
+  const width = image.width
+  const height = image.height
+  if (width < 50 || height < 75 || width > 2_000 || height > 2_000) {
+    throw new Error("CAPTCHA_IMAGE_DIMENSIONS_INVALID")
+  }
+  const matches = (x: number, y: number): boolean => {
+    const c = image.pixelColor(x, y)
+    if (!c) return false
+    return captchaColorMatches(
+      Math.round((c as any).r * 255),
+      Math.round((c as any).g * 255),
+      Math.round((c as any).b * 255),
+    )
+  }
+  for (let y = 0; y <= height - CAPTCHA_BLOCK_HEIGHT; y += 4) {
+    for (let x = 0; x <= width - CAPTCHA_BLOCK_WIDTH; x += 4) {
+      if (!matches(x, y)) continue
+      let ox = x
+      while (ox > 0 && ox > x - 20 && matches(ox - 1, y)) ox--
+      let oy = y
+      while (oy > 0 && oy > y - 80 && matches(ox, oy - 1)) oy--
+      if (!matches(ox + CAPTCHA_BLOCK_WIDTH - 1, oy) ||
+          !matches(ox, oy + CAPTCHA_BLOCK_HEIGHT - 1) ||
+          !matches(ox + CAPTCHA_BLOCK_WIDTH - 1, oy + CAPTCHA_BLOCK_HEIGHT - 1) ||
+          !matches(ox + Math.floor(CAPTCHA_BLOCK_WIDTH / 2), oy + Math.floor(CAPTCHA_BLOCK_HEIGHT / 2))) {
+        continue
+      }
+      let full = true
+      for (let dy = 0; dy < CAPTCHA_BLOCK_HEIGHT && full; dy += 1) {
+        for (let dx = 0; dx < CAPTCHA_BLOCK_WIDTH; dx += 1) {
+          if (!matches(ox + dx, oy + dy)) {
+            full = false
+            break
+          }
+        }
+      }
+      if (full) return ((ox - 26) / width).toFixed(2)
+    }
+  }
+  throw new Error("CAPTCHA_POSITION_NOT_FOUND")
+}
+
+async function createAndVerifyCaptcha(mobile: string): Promise<CaptchaChallenge> {
+  const deadline = Date.now() + 30_000
+  let lastError: unknown
+  while (Date.now() < deadline) {
+    try {
+      const created = await bmwRequest("/eadrax-coas/v2/cop/create-captcha", {
+        method: "POST",
+        body: JSON.stringify({ mobile, brand: "BMW" }),
+      })
+      const result = requireSuccessData<{ verifyId?: unknown; backGroundImg?: unknown }>(created, "CAPTCHA_CREATE")
+      if (typeof result.verifyId !== "string" || typeof result.backGroundImg !== "string") {
+        throw new Error("CAPTCHA_CONTRACT_INVALID")
+      }
+      const position = findCaptchaPosition(result.backGroundImg)
+      const verified = await bmwRequest("/eadrax-coas/v2/cop/verify-captcha", {
+        method: "POST",
+        body: JSON.stringify({ position, verifyId: result.verifyId, mobile }),
+      })
+      if ((verified as { code?: unknown }).code !== 200) throw new Error("CAPTCHA_VERIFY_REJECTED")
+      return { verifyId: result.verifyId, mobile }
+    } catch (error) {
+      lastError = error
+      console.warn("验证码尝试失败：", error instanceof Error ? error.message : String(error))
+    }
+  }
+  throw lastError ?? new Error("CAPTCHA_VERIFY_REJECTED")
+}
+
 export async function sendLoginSmsCode(phone: string): Promise<string> {
-  const value = await authServicePost("/api/v2/auth/send-sms", { phone }, "SMS_REQUEST")
-  if (value.ok !== true || typeof value.ticket !== "string" || !value.ticket) {
-    throw serviceRejection("SMS_REQUEST_REJECTED", value)
-  }
-  return value.ticket
+  if (!/^86\d{11}$/.test(phone)) throw new Error("MOBILE_INVALID")
+  const captcha = await createAndVerifyCaptcha(phone)
+  const deviceId = Crypto.md5(dataFromString(phone)).toHexString()
+  const value = await bmwRequest("/eadrax-coas/v1/cop/message", {
+    method: "POST",
+    body: JSON.stringify({ mobile: phone, deviceId, verifyId: captcha.verifyId }),
+  })
+  const data = requireSuccessData<{ otpID?: unknown }>(value, "SMS_REQUEST")
+  if (typeof data.otpID !== "string" || !data.otpID) throw new Error("SMS_CHALLENGE_INVALID")
+  return data.otpID
 }
 
-// 提交短信验证码，换取 refreshToken + gcid
-export async function loginWithSmsCode(ticket: string, code: string): Promise<AuthServiceGrant> {
-  const value = await authServicePost("/api/v2/auth/login-sms", { ticket, code }, "LOGIN")
-  const refreshToken = typeof value.refreshToken === "string"
-    ? value.refreshToken
-    : typeof value.refresh_token === "string" ? value.refresh_token : ""
-  const gcid = typeof value.gcid === "string" ? value.gcid : ""
-  if (value.ok !== true || !refreshToken || !gcid) {
-    throw serviceRejection("LOGIN_REJECTED", value)
+export async function loginWithSmsCode(
+  mobile: string,
+  ticket: string,
+  code: string,
+): Promise<AuthServiceGrant> {
+  const value = await bmwRequest("/eadrax-coas/v3/login/sms", {
+    method: "POST",
+    body: JSON.stringify({ mobile, otpId: ticket, otpMsg: code }),
+  })
+  const data = requireSuccessData<RawTokenData>(value, "LOGIN")
+  if (typeof data.access_token !== "string" ||
+      typeof data.refresh_token !== "string" ||
+      typeof data.gcid !== "string") {
+    throw new Error("LOGIN_TOKEN_CONTRACT_INVALID")
   }
-  return { refreshToken, gcid }
+  const rawExpires = data.expires_in
+  const expiresInSeconds = typeof rawExpires === "number" && Number.isFinite(rawExpires)
+    ? rawExpires
+    : 3000
+  return {
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token,
+    gcid: data.gcid,
+    expiresInSeconds,
+  }
 }
 
-// 用 refresh_token 换 access_token（nonce 由服务端计算）
-export async function refreshAccessToken(refreshToken: string, gcid: string): Promise<AuthServiceTokens> {
-  const value = await authServicePost("/api/v2/auth/refresh", { refresh_token: refreshToken, gcid }, "REFRESH")
-  const accessToken = typeof value.access_token === "string"
-    ? value.access_token
-    : typeof value.accessToken === "string" ? value.accessToken : ""
-  if (value.ok !== true || !accessToken) {
-    throw serviceRejection("AUTH_REFRESH_REJECTED", value)
+export async function refreshAccessToken(
+  refreshToken: string,
+  gcid: string,
+  accessToken?: string,
+): Promise<AuthServiceTokens> {
+  const extra: Record<string, string> = {
+    "content-type": "application/x-www-form-urlencoded",
   }
-  const nextRefresh = typeof value.refresh_token === "string"
-    ? value.refresh_token
-    : typeof value.refreshToken === "string" ? value.refreshToken : undefined
-  const rawExpires = value.expires_in ?? value.expiresIn
-  const expiresInSeconds = typeof rawExpires === "number" && Number.isFinite(rawExpires) ? rawExpires : undefined
-  return { accessToken, refreshToken: nextRefresh, expiresInSeconds }
+  if (accessToken) extra["authorization"] = `Bearer ${accessToken}`
+  const value = await bmwRequest("/eadrax-coas/v3/oauth/token", {
+    method: "POST",
+    headers: extra,
+    body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(refreshToken)}`,
+  })
+  const root = value as RawTokenData & { data?: RawTokenData }
+  const data = root.data && typeof root.data === "object" ? root.data : root
+  if (typeof data.access_token !== "string" || typeof data.refresh_token !== "string") {
+    throw new Error("AUTH_REFRESH_REJECTED")
+  }
+  const rawExpires = data.expires_in
+  const expiresInSeconds = typeof rawExpires === "number" && Number.isFinite(rawExpires)
+    ? rawExpires
+    : 3000
+  return {
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token,
+    expiresInSeconds,
+  }
 }

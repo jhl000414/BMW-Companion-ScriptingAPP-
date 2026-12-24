@@ -10,7 +10,7 @@ import {
 } from "./official-image"
 export { carImageCachePath } from "./official-image"
 
-// 第三方登录辅助服务签发的短信挑战（ticket 由服务端签发，提交验证码时回传）
+// BMW 短信发送接口返回 otpID；这里沿用 ticket 字段名，提交验证码时回传。
 export interface SmsChallenge {
   mobile: string
   ticket: string
@@ -19,6 +19,8 @@ export interface SmsChallenge {
 interface BMWLoginGrant {
   refreshToken: string
   gcid: string
+  accessToken?: string
+  expiresInSeconds?: number
 }
 
 interface RawVehicle {
@@ -85,7 +87,7 @@ export function uuidv4(): string {
 }
 
 async function renewGrant(grant: BMWLoginGrant): Promise<BMWSessionSecrets> {
-  const tokens = await refreshAccessToken(grant.refreshToken, grant.gcid)
+  const tokens = await refreshAccessToken(grant.refreshToken, grant.gcid, grant.accessToken)
   return makeSession({
     accessToken: tokens.accessToken,
     refreshToken: tokens.refreshToken ?? grant.refreshToken,
@@ -103,7 +105,15 @@ export async function requestSmsCode(phone: string): Promise<SmsChallenge> {
 export async function loginWithSms(challenge: SmsChallenge, code: string): Promise<BMWSessionSecrets> {
   const otpMsg = code.replace(/\D/g, "")
   if (!/^\d{4,8}$/.test(otpMsg)) throw new Error("SMS_CODE_INVALID")
-  const grant = await loginWithSmsCode(challenge.ticket, otpMsg)
+  const grant = await loginWithSmsCode(challenge.mobile, challenge.ticket, otpMsg)
+  if (grant.accessToken) {
+    return makeSession({
+      accessToken: grant.accessToken,
+      refreshToken: grant.refreshToken,
+      gcid: grant.gcid,
+      expiresInSeconds: grant.expiresInSeconds,
+    })
+  }
   return renewGrant(grant)
 }
 
@@ -113,7 +123,11 @@ let renewInFlight: Promise<BMWSessionSecrets> | null = null
 export async function renewSession(session: BMWSessionSecrets): Promise<BMWSessionSecrets> {
   if (renewInFlight) return renewInFlight
   const task = (async () => {
-    const next = await renewGrant({ refreshToken: session.refreshToken, gcid: session.gcid })
+    const next = await renewGrant({
+      refreshToken: session.refreshToken,
+      gcid: session.gcid,
+      accessToken: session.accessToken,
+    })
     try { saveSession(next) } catch {}
     return next
   })()

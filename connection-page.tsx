@@ -77,9 +77,22 @@ function errorMessage(error: unknown): string {
     MOBILE_INVALID: "请输入正确的中国大陆手机号（86 + 11 位，或 11 位手机号）。",
     SMS_CODE_INVALID: "请输入收到的短信验证码。",
     SMS_REQUEST_REJECTED: "短信验证码发送失败，请稍后重试。",
+    SMS_CHALLENGE_INVALID: "短信验证码挑战异常，请重新发送。",
     LOGIN_REJECTED: "登录失败，请稍后重试。",
-    AUTH_SERVICE_UNREACHABLE: "登录辅助服务连接失败，请检查网络后重试。",
-    AUTH_SERVICE_RESPONSE_TOO_LARGE: "登录辅助服务返回异常，请稍后重试。",
+    LOGIN_TOKEN_CONTRACT_INVALID: "BMW 登录响应异常，请稍后重试。",
+    BIMMER_APPROOV_UNREACHABLE: "无法连接 Bimmer Approov 服务，请检查网络后重试。",
+    BIMMER_APPROOV_RESPONSE_INVALID: "Bimmer Approov 响应异常，请稍后重试。",
+    BIMMER_APPROOV_DECRYPT_FAILED: "Bimmer Approov 响应校验失败，请稍后重试。",
+    BIMMER_BMW_UNREACHABLE: "无法连接 BMW 登录服务，请检查网络后重试。",
+    CAPTCHA_CREATE_REJECTED: "获取滑块验证码失败，请稍后重试。",
+    CAPTCHA_CONTRACT_INVALID: "滑块验证码响应异常，请稍后重试。",
+    CAPTCHA_VERIFY_REJECTED: "滑块验证失败，请稍后重试。",
+    CAPTCHA_IMAGE_INVALID: "滑块验证码图片解析失败，请稍后重试。",
+    CAPTCHA_IMAGE_DIMENSIONS_INVALID: "滑块验证码图片尺寸异常，请稍后重试。",
+    CAPTCHA_IMAGE_TOO_LARGE: "滑块验证码图片过大，请稍后重试。",
+    CAPTCHA_POSITION_NOT_FOUND: "滑块验证码识别失败，请稍后重试。",
+    AUTH_SERVICE_UNREACHABLE: "登录验证服务连接失败，请检查网络后重试。",
+    AUTH_SERVICE_RESPONSE_TOO_LARGE: "登录验证服务返回异常，请稍后重试。",
     VEHICLE_LIST_EMPTY: "账号下没有读取到车辆。",
     VEHICLE_NOT_FOUND: "未找到所选车辆，请重新选择车辆。",
     VEHICLE_MISMATCH: "车辆数据与所选车辆不一致，请重新选择车辆。",
@@ -89,6 +102,7 @@ function errorMessage(error: unknown): string {
   }
   if (known[code]) return known[code]
   if (code.startsWith("BMW_HTTP_")) return `BMW 请求失败（${code.replace("BMW_HTTP_", "HTTP ")}）。`
+  if (code.startsWith("BIMMER_APPROOV_HTTP_")) return `Bimmer Approov 请求失败（${code.replace("BIMMER_APPROOV_HTTP_", "HTTP ")}）。`
   return `操作失败：${code.slice(0, 120)}`
 }
 
@@ -221,17 +235,17 @@ export function ConnectionPage() {
     if (loadLoginConsent()) return true
     const disclosure = getLoginDisclosure()
     const accepted = await Dialog.confirm({
-      title: "登录辅助服务",
+      title: "登录验证",
       message: `${disclosure.message}\n\n是否同意并继续登录？`,
       cancelLabel: "不同意",
       confirmLabel: "我同意",
     })
     if (accepted) {
       grantLoginConsent()
-      setStatus("已同意登录辅助服务")
+      setStatus("已同意登录验证")
       return true
     }
-    setStatus("未同意登录辅助服务")
+    setStatus("未同意登录验证")
     dismiss()
     return false
   }
@@ -414,8 +428,8 @@ export function ConnectionPage() {
       ) : null}
 
       <Section
-        header={<Text font="headline">登录辅助服务</Text>}
-        footer={<Text font="caption">宝马新版登录协议新增了设备校验，脚本无法直连登录；登录与令牌刷新改由第三方辅助服务（106.53.206.145，非 BMW 官方）代为完成，车辆数据仍直连宝马官方。首次登录前会弹窗征得同意。</Text>}
+        header={<Text font="headline">登录验证</Text>}
+        footer={<Text font="caption">登录和 token 刷新直连宝马官方，并在获取滑块验证码与发送短信时使用 Bimmer 的匿名 Approov 接口；Bimmer 不会收到手机号、短信验证码或 BMW 登录凭证。首次登录前会弹窗征得同意。</Text>}
       />
 
       {!loggedIn && !checking && !retryable ? (
