@@ -190,6 +190,10 @@ async function authServicePost(
   // 服务端可在任一步骤下发/轮换 deviceToken
   saveDeviceToken(value.deviceToken)
   if (!response.ok) {
+    // 限流或服务故障不能证明登录已失效。
+    if (operation === "REFRESH" && ![400, 401, 403].includes(response.status)) {
+      throw new Error("AUTH_SERVICE_UNREACHABLE")
+    }
     throw serviceRejection(`${operation}_REJECTED`, value)
   }
   return value

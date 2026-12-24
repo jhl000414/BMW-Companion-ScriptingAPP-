@@ -131,8 +131,8 @@ export function isSessionExpiredError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error)
   if (message === "SESSION_EXPIRED" || message === "SESSION_MISSING") return true
   if (message === "REFRESH_TOKEN_CONTRACT_INVALID" || message === "LOGIN_TOKEN_CONTRACT_INVALID") return true
-  if (message === "AUTH_REFRESH_REJECTED") return true
-  return /^BMW_HTTP_(400|401|403|422)$/.test(message)
+  if (message === "AUTH_REFRESH_REJECTED" || message === "REFRESH_REJECTED") return true
+  return /^BMW_HTTP_(400|401|403|422)$/.test(message) || message === "BMW_NON_JSON_401"
 }
 
 function knownState(value: unknown): KnownState {
@@ -798,8 +798,10 @@ function vehicleEntriesCacheKey(session: BMWSessionSecrets): string {
 
 async function fetchAllVehicleEntries(
   session: BMWSessionSecrets,
+  verify = false,
 ): Promise<Array<{ vin: string; brand: "BMW" | "MINI"; vehicle: RawVehicle; connected: boolean }>> {
   const cacheKey = vehicleEntriesCacheKey(session)
+  if (verify) entriesCache = null
   if (entriesCache && entriesCache.key === cacheKey && Date.now() - entriesCache.at < ENTRIES_CACHE_MS) return entriesCache.data
   // 两个品牌独立容错：一个品牌失败不影响另一个品牌的数据
   const results = await Promise.allSettled([
@@ -830,13 +832,13 @@ async function fetchAllVehicleEntries(
     }
   }
   if (data.length === 0 && firstError !== undefined) throw firstError
-  entriesCache = { key: cacheKey, at: Date.now(), data }
+  entriesCache = data.length ? { key: cacheKey, at: Date.now(), data } : null
   return data
 }
 
-export async function fetchVehicleList(session: BMWSessionSecrets): Promise<VehicleListItem[]> {
+export async function fetchVehicleList(session: BMWSessionSecrets, verify = false): Promise<VehicleListItem[]> {
   const items: VehicleListItem[] = []
-  for (const entry of await fetchAllVehicleEntries(session)) {
+  for (const entry of await fetchAllVehicleEntries(session, verify)) {
     items.push({
       vin: entry.vin,
       brand: entry.brand,

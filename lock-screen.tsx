@@ -1,7 +1,7 @@
-import { Circle, GeometryReader, HStack, Image, Label, Spacer, Text, VStack, ZStack } from "scripting"
+import { Circle, DateLabel, GeometryReader, HStack, Image, Label, Spacer, Text, VStack, ZStack } from "scripting"
 import type { VehicleSnapshot } from "./domain"
 import type { HolidayId } from "./holiday-calendar"
-import { batteryPercentOf, displayFreshness, doorWindowDetails, formatSyncTime, fuelPercentOf, lockInfo } from "./formatters"
+import { batteryPercentOf, displayFreshness, doorWindowDetails, fuelPercentOf, lockInfo } from "./formatters"
 
 type Family = "accessoryCircular" | "accessoryRectangular" | "accessoryInline"
 
@@ -84,41 +84,68 @@ interface Props {
   snapshot?: VehicleSnapshot
   interval?: number
   failed?: boolean
+  loginRequired?: boolean
   privacy?: boolean
   holiday?: HolidayId | null
 }
 
-function projection({ snapshot: s, interval, failed, privacy, holiday }: Props) {
+// 上次成功拉取决定更新时间。车辆上报时间只标识车况属于哪一次报告。
+function relativeUpdate(time: number, now: number): string {
+  if (!Number.isFinite(time) || time > now) return "更新时间未知"
+  const minutes = Math.floor((now - time) / 60_000)
+  if (minutes === 0) return "刚刚更新"
+  if (minutes === 30) return "半小时前更新"
+  if (minutes < 60) return minutes + "分钟前更新"
+  if (minutes < 1440) return Math.floor(minutes / 60) + "小时前更新"
+  return Math.floor(minutes / 1440) + "天前更新"
+}
+
+function lastReport(current: Notice): Notice {
+  // 历史记录不能延续「正在行驶/充电」，也不能让动态状态盖住具体告警。
+  if (current.normal) return { ...current, short: "上次已锁", detail: "上次已锁 · 门窗已关" }
+  if (current.symbol === "car.fill" || current.symbol === "bolt.fill") {
+    const label = current.symbol === "car.fill" ? "上次在行驶" : "上次在充电"
+    return { short: label, detail: label, symbol: "clock.fill" }
+  }
+  const detail = current.detail.split(" · ").pop() || current.short
+  return { ...current, short: "上次" + current.short, detail: "上次上报 · " + detail }
+}
+
+function projection({ snapshot: s, interval, failed, privacy, holiday, loginRequired }: Props) {
   if (!s || s.source === "unavailable") return null
+  const now = Date.now()
   const values = readings(s)
-  const freshness = displayFreshness(s, interval ?? 30)
-  const pending = failed || freshness === "pending"
-  const past = freshness === "stale"
-  const stamp = formatSyncTime((past || pending) ? s.vehicleObservedAt ?? s.fetchedAt : s.fetchedAt).replace(/更新$/, "")
-  // 缓存只提供上次的数字，刷新失败或超期时不把旧锁车结论、行驶状态当成现况。
-  const short = failed ? "刷新失败" : "待更新"
-  const current = pending ? null : carNotice(s)
-  // 车辆停更以后，旧的动态状态不能继续当作正在行驶或充电的提示。
-  const oldActivity = past && (current?.symbol === "car.fill" || current?.symbol === "bolt.fill")
-  const notice: Notice = current && !oldActivity ? current
-    : { short, detail: short + " · 上次数据", symbol: "clock.fill" }
-  // 插混只有油量时，不能把油量百分比画在充电闪电下。矩形仍独立标注油量。
+  const fetched = Date.parse(s.fetchedAt)
+  const cached = Date.parse(s.cachedAt)
+  const observed = s.vehicleObservedAt == null ? fetched : Date.parse(s.vehicleObservedAt)
+  const validTime = (t: number) => Number.isFinite(t) && t <= now
+  const minutes = interval ?? 30
+  const synced = validTime(fetched) && validTime(cached) && now - Math.min(fetched, cached) < minutes * 60_000
+  const freshness = displayFreshness(s, minutes, now)
+  const problem = loginRequired ? "请登录" : failed ? "刷新失败"
+    : !synced ? "待更新" : !validTime(observed) ? "上报异常"
+    : s.source !== "network" && freshness !== "fresh" ? "待更新" : null
+  const past = !problem && freshness !== "fresh"
+  const current = carNotice(s)
+  const notice: Notice = problem
+    ? { short: problem, detail: problem + " · 上次数据", symbol: loginRequired ? "person.crop.circle.badge.exclamationmark" : "clock.fill" }
+    : past ? lastReport(current) : current
+  const stamp = relativeUpdate(fetched, now)
+  // 插混缺少电量时不把油量当作充电进度。
   const missingCharge = s.charging?.state === "charging" && s.energy.type !== "fuel" && !values.batteryText
   const distance = values.km != null ? values.km + " km" : undefined
   const tag = ornament(holiday)
   const metric = distance ?? (values.main !== "—" ? values.main : "")
-  const inline = pending || oldActivity ? [short, stamp].filter(Boolean).join(" · ")
-    : past && !notice.normal ? [notice.short, stamp].filter(Boolean).join(" · ")
-    : [past ? "上次已锁" : notice.short, metric].filter(Boolean).join(" · ")
-  const sub = pending || !notice.normal ? notice.short
+  const inline = [notice.short, problem ? stamp : metric].filter(Boolean).join(" · ")
+  const sub = !notice.normal ? notice.short
     : values.dual && values.main !== "—" ? values.label : distance ?? (values.main === "—" ? "暂无数据" : values.label)
   return {
-    ...values, notice, inline, sub,
+    ...values, notice, inline, sub, stamp,
+    since: validTime(fetched) && now - fetched >= 60_000 ? fetched : undefined,
     ringValue: missingCharge ? undefined : values.percent, ringText: missingCharge ? "—" : values.main,
     title: privacy ? "车辆状态" : s.identity.displayName.trim() || "车辆状态",
     symbol: notice.normal ? tag : notice.symbol,
     header: tag ?? "car.side.fill",
-    stamp: past && stamp ? stamp + (s.vehicleObservedAt ? "上报" : "同步") : stamp,
   }
 }
 
@@ -173,7 +200,13 @@ function RectangleFace({ data, scale }: { data: Model; scale: number }) {
           {data?.title ?? "车辆状态"}
         </Text>
         <Spacer minLength={0} />
-        {data?.stamp ? (
+        {data && data.since != null && typeof DateLabel !== "undefined" ? (
+          <HStack spacing={0} font={10.5 * scale} opacity={0.85} layoutPriority={1}
+            frame={{ maxWidth: 82 * scale, alignment: "trailing" }}>
+            <DateLabel date={new Date(data.since)} style="relative" lineLimit={1} minScaleFactor={0.65} monospacedDigit />
+            <Text lineLimit={1} minScaleFactor={0.78} fixedSize={{ horizontal: true, vertical: false }}>前更新</Text>
+          </HStack>
+        ) : data ? (
           <Text font={10.5 * scale} lineLimit={1} minScaleFactor={0.74} layoutPriority={1}
             monospacedDigit opacity={0.85}>{data.stamp}</Text>
         ) : null}

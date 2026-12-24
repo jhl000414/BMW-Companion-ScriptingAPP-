@@ -1,5 +1,5 @@
 // 版本号与更新日志（用于「更新展示」sheet 与设置页版本号）
-export const CURRENT_VERSION = "0.6.17"
+export const CURRENT_VERSION = "0.6.18"
 
 export interface VersionNote {
   version: string
@@ -10,6 +10,14 @@ export interface VersionNote {
 // 按新→旧排列，最多保留近 5 条（slice 兜底，超出自动截断；发版时也建议删除最旧条目）。
 // 新增版本时在顶部加一条，并把 CURRENT_VERSION 同步更新。
 export const CHANGELOG: VersionNote[] = [
+  {
+    version: "0.6.18",
+    title: "优化锁屏和连接状态",
+    notes: [
+      "锁屏按最近一次成功同步显示更新时间。停车后车辆长时间没有新上报时，保留续航和油电量，并标明上次车况。",
+      "登录失效后，打开连接页即可重新登录。网络不稳定时可以直接重试。",
+    ],
+  },
   {
     version: "0.6.17",
     title: "隐藏缺失油耗",

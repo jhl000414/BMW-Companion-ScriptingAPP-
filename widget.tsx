@@ -26,7 +26,7 @@ import { isLightGradient, resolveWallpaperKind, wallpaperGradient } from "./wall
 import { isLockScreenFamily, LockScreenWidget } from "./lock-screen"
 import { BrandLogo } from "./brand-logo"
 import { batteryPercentOf, consumptionDisplay, doorWindowStatus, formatSyncTime, fuelPercentOf, lockInfo, primaryEnergyPercent, displaySafety } from "./formatters"
-import { refreshConnectedSnapshot } from "./refresh"
+import { refreshConnectedSnapshot, isLoginRequired } from "./refresh"
 import { loadAdaptiveWidgetMap, WidgetMapView, type WidgetMap } from "./map-snapshot"
 import {
   loadRuntimeMode,
@@ -693,12 +693,14 @@ function LargeWidget({ snapshot, car, mapImage, privacy, infoHeight, wallpaper, 
 
 // 组件自动刷新：保存的快照超过设定间隔 → 向 BMW 拉取最新车况；
 // 任何失败（离线/会话失效/接口错误）都回退到已有快照，但会在界面上标记“刷新失败”。
-async function refreshWidgetSnapshotIfStale(snapshot: VehicleSnapshot): Promise<VehicleSnapshot> {
+async function refreshWidgetSnapshotIfStale(snapshot: VehicleSnapshot, lockScreen: boolean): Promise<VehicleSnapshot> {
   if (snapshot.source === "network") {
-    const age = Date.now() - Date.parse(snapshot.cachedAt)
+    const cached = Date.parse(snapshot.cachedAt)
+    const fetched = Date.parse(snapshot.fetchedAt)
+    const age = Date.now() - (lockScreen ? Math.min(cached, fetched) : cached)
     // 刷新间隔可在「设置 → 刷新间隔」自定义（默认 30 分钟）
     const intervalMinutes = loadSettings().refreshIntervalMinutes ?? 30
-    if (Number.isFinite(age) && age < intervalMinutes * 60 * 1000) return snapshot
+    if (Number.isFinite(age) && age >= 0 && age < intervalMinutes * 60_000 && (!lockScreen || Math.max(cached, fetched) <= Date.now())) return snapshot
   }
   try {
     return await refreshConnectedSnapshot()
@@ -739,14 +741,25 @@ async function main() {
     const boundary = automatic ? nextHolidayChange(now, schedules) : greeting?.change
     // 换装或祝福语变化时，向 WidgetKit 请求在当地午夜重排。车况仍遵守原刷新间隔。
     const present = (view: Parameters<typeof Widget.present>[0]) => {
-      const next = Math.min(Date.now() + intervalMinutes * 60_000, boundary?.getTime() ?? Infinity)
+      const clock = Date.now()
+      const period = intervalMinutes * 60_000
+      let next = Math.min(clock + period, boundary?.getTime() ?? Infinity)
+      if (lockScreen && !WIDGET_REFRESH_FAILED && snapshot.source === "network") {
+        const fetched = Date.parse(snapshot.fetchedAt)
+        const due = Math.min(fetched, Date.parse(snapshot.cachedAt)) + period
+        // 命中缓存时保留原来的刷新期限。首分钟后请求一次本地重绘，后续由系统相对时间计时。
+        if (due > clock) next = Math.min(next, due)
+        if (family === "accessoryRectangular" && fetched <= clock && clock < fetched + 60_000) {
+          next = Math.min(next, fetched + 60_000)
+        }
+      }
       Widget.present(view, { reloadPolicy: { policy: "after", date: new Date(next) } })
     }
-    if (loadRuntimeMode() === "connected") snapshot = await refreshWidgetSnapshotIfStale(snapshot)
+    if (loadRuntimeMode() === "connected") snapshot = await refreshWidgetSnapshotIfStale(snapshot, lockScreen)
     if (lockScreen) {
       present(<LockScreenWidget family={family} url={deepLink("overview")} snapshot={snapshot}
         privacy={privacy} holiday={SHOW_GREETING ? HOLIDAY : null}
-        interval={intervalMinutes} failed={WIDGET_REFRESH_FAILED} />)
+        interval={intervalMinutes} failed={WIDGET_REFRESH_FAILED} loginRequired={isLoginRequired()} />)
       return
     }
     const wallpaperKind = systemDrawnBackground || HOLIDAY

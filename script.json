@@ -1,22 +1,9 @@
 {
+  "runInApp" : false,
   "intentInputTypes" : [
     "texts"
   ],
-  "description" : "A BMW-series vehicle widget made by 厦门硬骨头.",
-  "author" : {
-    "name" : "厦门硬骨头",
-    "homepage" : null,
-    "email" : null
-  },
   "color" : "#166DFF",
-  "entry" : "index.tsx",
-  "version" : "0.6.17",
-  "icon" : "car.side.fill",
-  "runInApp" : false,
-  "name" : "BMW MINI Linker",
-  "localizedDescriptions" : {
-    "zh-Hans" : "由厦门硬骨头制作的宝马系车辆小组件"
-  },
   "contributors" : [
     {
       "name" : "没带伞",
@@ -29,8 +16,21 @@
       "email" : null
     }
   ],
+  "name" : "BMW MINI Linker",
+  "icon" : "car.side.fill",
+  "version" : "0.6.18",
   "permissions" : null,
+  "entry" : "index.tsx",
+  "localizedDescriptions" : {
+    "zh-Hans" : "由厦门硬骨头制作的宝马系车辆小组件"
+  },
+  "description" : "A BMW-series vehicle widget made by 厦门硬骨头.",
   "localizedNames" : {
     "zh-Hans" : "BMW MINI 小助手"
+  },
+  "author" : {
+    "name" : "厦门硬骨头",
+    "homepage" : null,
+    "email" : null
   }
 }

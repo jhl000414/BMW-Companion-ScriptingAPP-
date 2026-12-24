@@ -38,7 +38,7 @@ import { checkOfficialCarImage, loadCachedCarImage } from "./bmw-client"
 import { CoffeeFooter } from "./coffee-card"
 import { BrandLogo } from "./brand-logo"
 import { refreshMapSnapshot } from "./map-snapshot"
-import { refreshConnectedSnapshot } from "./refresh"
+import { connectionStatusLabel, isLoginRequired, refreshConnectedSnapshot } from "./refresh"
 import { loadSession } from "./session-vault"
 import type { KnownState, TireState, VehicleSnapshot } from "./domain"
 import { CHANGELOG, CURRENT_VERSION, versionNewer, type VersionNote } from "./changelog"
@@ -453,6 +453,7 @@ function StatusDetailsPage({ showClose = false }: { showClose?: boolean }) {
       const next = await refreshConnectedSnapshot()
       setSnapshot(next)
       setRefreshFailure(null)
+      Widget.reloadAll()
     } catch (error) {
       setRefreshFailure(describeRefreshFailure(error))
     } finally {
@@ -744,6 +745,7 @@ function LocationPage({ showClose = false }: { showClose?: boolean }) {
 
 function SettingsPage() {
   const settings0 = loadSettings()
+  const [connectionLabel, setConnectionLabel] = useState(() => connectionStatusLabel())
   const holidayPreview = useMemo(() => <WidgetPreviewPage holiday />, [])
   // 组件刷新间隔（分钟）：快照超过该时长未更新时，组件渲染时自动拉新
   const [refreshMinutes, setRefreshMinutes] = useState(settings0.refreshIntervalMinutes ?? 30)
@@ -768,6 +770,7 @@ function SettingsPage() {
   return (
     <List
       navigationTitle="设置"
+      onAppear={() => setConnectionLabel(connectionStatusLabel())}
       navigationBarTitleDisplayMode="inline"
       sheet={{
         isPresented: showChangelog,
@@ -783,7 +786,7 @@ function SettingsPage() {
             <Image systemName="car.badge.key.fill" foregroundStyle={ACCENT} />
             <Text>连接与会话管理</Text>
             <Spacer />
-            <Text font="caption" foregroundStyle="secondaryLabel">{loadSession() ? "已连接" : "未连接"}</Text>
+            <Text font="caption" foregroundStyle="secondaryLabel">{connectionLabel}</Text>
           </HStack>
         </NavigationLink>
       </Section>
@@ -956,14 +959,15 @@ function DashboardPage() {
     const next = loadSnapshot()
     setSnapshot(next)
     // 切换车辆/重新登录后清除上一辆车遗留的刷新失败提示与刷新结果
-    setRefreshFailure(null)
-    setRefreshResult(null)
+    const expired = isLoginRequired()
+    setRefreshFailure(expired ? { text: "登录已过期，请重新登录后再刷新。", needsLogin: true } : null)
+    setRefreshResult(expired ? "failure" : null)
   }
 
   const refresh = async () => {
     if (refreshing) return
     const session = loadSession()
-    if (!session) {
+    if (!session || isLoginRequired()) {
       // 连接模式（曾登录）但会话丢失：提示重新登录，不冒充刷新成功；仅演示模式才刷新演示数据
       if (loadRuntimeMode() === "connected") {
         setRefreshResult("failure")

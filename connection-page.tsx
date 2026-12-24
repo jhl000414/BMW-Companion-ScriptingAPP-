@@ -37,6 +37,7 @@ import {
   saveSession,
   type LoginMethod,
 } from "./session-vault"
+import { isLoginRequired, withConnectedSession } from "./refresh"
 import { refreshMapSnapshot } from "./map-snapshot"
 import { loadSettings, loadSnapshot, saveConnectedSnapshot, saveSettings, setRuntimeMode } from "./storage"
 
@@ -56,6 +57,8 @@ declare const Dialog: {
     confirmLabel?: string
   }): Promise<boolean>
 }
+
+type ConnectionState = "checking" | "connected" | "expired" | "empty" | "unavailable" | "signedOut"
 
 type Operation = "idle" | "sendingSms" | "smsLogin" | "switching"
 
@@ -81,7 +84,7 @@ function errorMessage(error: unknown): string {
     VEHICLE_NOT_FOUND: "未找到所选车辆，请重新选择车辆。",
     VEHICLE_MISMATCH: "车辆数据与所选车辆不一致，请重新选择车辆。",
     VEHICLE_STATE_INVALID: "车辆状态获取失败，请稍后重试。",
-    BMW_HTTP_401: "登录已过期，请在会话管理中退出后重新登录。",
+    BMW_HTTP_401: "登录已过期，请重新登录。",
     BMW_HTTP_403: "BMW 拒绝了请求（403），请稍后重试或重新登录。",
   }
   if (known[code]) return known[code]
@@ -95,9 +98,17 @@ export function ConnectionPage() {
   const [smsCode, setSmsCode] = useState("")
   const [challenge, setChallenge] = useState<SmsChallenge | null>(null)
   const [operation, setOperation] = useState<Operation>("idle")
-  const [status, setStatus] = useState(loadSession() ? "已登录" : "尚未连接")
+  const [connection, setConnection] = useState<ConnectionState>(() =>
+    isLoginRequired() ? "expired" : loadSession() ? "checking" : "signedOut")
+  const [status, setStatus] = useState("")
   const busy = operation !== "idle"
-  const loggedIn = Boolean(loadSession())
+  const loggedIn = connection === "connected"
+  const checking = connection === "checking"
+  const retryable = connection === "unavailable" || connection === "empty"
+  const stateLabel: Record<ConnectionState, string> = {
+    checking: "正在验证连接…", connected: "已登录", expired: "登录已过期，请重新登录",
+    empty: "暂未找到车辆", unavailable: "暂时无法验证连接", signedOut: "尚未连接",
+  }
 
   // 记住手机号，避免重复输入（仅本机保存）
   const persistPhone = (value: string) => {
@@ -107,7 +118,6 @@ export function ConnectionPage() {
 
   const [vehicles, setVehicles] = useState<VehicleListItem[]>([])
   const [selectedVin, setSelectedVin] = useState("")
-  const [vehicleLoading, setVehicleLoading] = useState(false)
   // 能源类型手动覆盖（自动识别失败/不准时使用，跟随当前所选车辆）
   const energyKey = selectedVin || (loadSnapshot().vin ?? loadSnapshot().localVehicleId)
   const [energyType, setEnergyType] = useState<string>(loadSettings().energyTypeOverrides?.[energyKey] ?? "auto")
@@ -128,35 +138,45 @@ export function ConnectionPage() {
     Widget.reloadAll()
   }
 
+  const showLogin = (expired: boolean) => {
+    setVehicles([])
+    setSelectedVin("")
+    setSmsCode("")
+    setChallenge(null)
+    setStatus("")
+    setConnection(expired ? "expired" : "signedOut")
+  }
+
   const reloadVehicles = async () => {
-    const session = loadSession()
-    if (!session) return
+    if (isLoginRequired() || !loadSession()) {
+      showLogin(isLoginRequired())
+      return
+    }
+    setStatus("")
+    setConnection("checking")
     try {
-      const list = await fetchVehicleList(session)
+      // 进入连接页和手动重试时实际验证，不能用列表短缓存代表已登录。
+      const list = await withConnectedSession(session => fetchVehicleList(session, true))
       setVehicles(list)
       const saved = loadSettings().selectedVin
-      if (saved && list.some(item => item.vin.toUpperCase() === saved.toUpperCase())) {
-        setSelectedVin(saved)
-      } else if (list[0]) {
-        setSelectedVin(list[0].vin)
-      }
+      const chosen = list.find(item => item.vin.toUpperCase() === saved?.toUpperCase()) ?? list[0]
+      setSelectedVin(chosen?.vin ?? "")
+      setConnection(chosen ? "connected" : "empty")
     } catch (error) {
-      console.warn("vehicle list failed:", errorMessage(error))
-    } finally {
-      setVehicleLoading(false)
+      if (isLoginRequired() || !loadSession() || (error instanceof Error && /^SESSION_(EXPIRED|MISSING)$/.test(error.message))) {
+        showLogin(true)
+      } else {
+        setVehicles([])
+        setSelectedVin("")
+        setConnection("unavailable")
+      }
     }
   }
 
-  useEffect(() => {
-    if (loadSession()) setVehicleLoading(true)
-    void reloadVehicles()
-  }, [])
-
   const switchVehicle = async (vin: string) => {
-    if (busy || !vin) return
-    const session = loadSession()
-    if (!session) {
-      setStatus("请先登录后再切换车辆")
+    if (busy || !vin || !loggedIn) return
+    if (!loadSession() || isLoginRequired()) {
+      showLogin(true)
       return
     }
     // 未开通互联驾驶的车辆无法获取车况，弹出提示
@@ -173,7 +193,7 @@ export function ConnectionPage() {
     setOperation("switching")
     setStatus("正在切换车辆…")
     try {
-      const snapshot = await fetchFirstVehicleSnapshot(session, vin)
+      const snapshot = await withConnectedSession(session => fetchFirstVehicleSnapshot(session, vin))
       // 校验返回快照确实属于所选车辆，避免选 A 显示 B（尤其本地远控与当前车辆身份不一致）
       if ((snapshot.vin ?? "").toUpperCase() !== vin.toUpperCase()) throw new Error("VEHICLE_MISMATCH")
       saveSettings({ ...loadSettings(), selectedVin: vin })
@@ -186,8 +206,11 @@ export function ConnectionPage() {
         void refreshMapSnapshot(snapshot.location.latitude, snapshot.location.longitude, snapshot.identity.displayName, snapshot.vin)
       }
     } catch (error) {
-      setSelectedVin(previous)
-      setStatus(errorMessage(error))
+      if (isLoginRequired() || !loadSession()) showLogin(true)
+      else {
+        setSelectedVin(previous)
+        setStatus(errorMessage(error))
+      }
     } finally {
       setOperation("idle")
     }
@@ -218,15 +241,23 @@ export function ConnectionPage() {
     method: LoginMethod,
   ) => {
     // Verify read-only vehicle access before committing the new session.
-    const snapshot = await fetchFirstVehicleSnapshot(session)
+    const selected = loadSettings().selectedVin
+    const snapshot = await fetchFirstVehicleSnapshot(session, selected || undefined).catch(error => {
+      if (selected && error instanceof Error && error.message === "VEHICLE_NOT_FOUND") {
+        return fetchFirstVehicleSnapshot(session)
+      }
+      throw error
+    })
     saveSession(session)
+    if (selected && snapshot.vin && selected.toUpperCase() !== snapshot.vin.toUpperCase()) {
+      saveSettings({ ...loadSettings(), selectedVin: snapshot.vin })
+    }
     // 记录登录方式（仅手机号，不保存密码）
     saveCredentials(normalizedMobile(phone), method)
     saveConnectedSnapshot(snapshot)
     setRuntimeMode("connected")
     Widget.reloadAll()
-    setStatus(`连接成功：${snapshot.identity.displayName}`)
-    void reloadVehicles()
+    await reloadVehicles()
     // 登录成功后自动生成停车位置地图快照，供桌面大号组件使用
     if (snapshot.location) {
       void refreshMapSnapshot(snapshot.location.latitude, snapshot.location.longitude, snapshot.identity.displayName, snapshot.vin)
@@ -287,6 +318,7 @@ export function ConnectionPage() {
       removeCredentials()
       setRuntimeMode("demo")
       Widget.reloadAll()
+      showLogin(false)
       setStatus("已退出，当前使用演示模式")
     } catch (error) {
       setStatus(errorMessage(error))
@@ -296,6 +328,7 @@ export function ConnectionPage() {
   return (
     <List
       navigationTitle="连接 BMW"
+      onAppear={() => { if (!busy && !challenge) void reloadVehicles() }}
       navigationBarTitleDisplayMode="inline"
       toolbar={{
         topBarTrailing: [
@@ -329,16 +362,21 @@ export function ConnectionPage() {
         footer={<Text font="caption">登录凭证仅保存在本机系统 Keychain（不同步 iCloud、不随备份迁移），退出登录会一并清除。</Text>}
       >
         <HStack spacing={10}>
-          {busy ? <ProgressView /> : <Image systemName={loadSession() ? "checkmark.shield.fill" : "car.badge.key.fill"} foregroundStyle={ACCENT} />}
-          <Text>{status}</Text>
+          {busy || checking ? <ProgressView /> : <Image
+            systemName={loggedIn ? "checkmark.shield.fill" : retryable ? "arrow.clockwise.circle" : "car.badge.key.fill"}
+            foregroundStyle={loggedIn ? "#30B560" : ACCENT} />}
+          <Text>{status || stateLabel[connection]}</Text>
         </HStack>
-        {loadSession() ? (
-          vehicleLoading ? (
-            <HStack spacing={8}>
-              <ProgressView />
-              <Text font="caption" foregroundStyle="secondaryLabel">正在加载车辆列表…</Text>
-            </HStack>
-          ) : vehicles.length > 0 ? (
+        {retryable ? (
+          <>
+            <Text font="caption" foregroundStyle="secondaryLabel">
+              {connection === "empty" ? "请确认官方 App 中已绑定车辆，或重新登录。" : "请检查网络后重试，原有账号已保留。"}
+            </Text>
+            <Button title="重新加载车辆" systemImage="arrow.clockwise" action={reloadVehicles} disabled={busy} />
+            <Button title="重新登录" systemImage="person.crop.circle" action={() => showLogin(false)} disabled={busy} />
+          </>
+        ) : null}
+        {loggedIn ? (
             <Picker
               value={selectedVin}
               onChanged={(value: string) => void switchVehicle(value)}
@@ -352,13 +390,10 @@ export function ConnectionPage() {
                 </Text>
               ))}
             </Picker>
-          ) : (
-            <Text font="caption" foregroundStyle="secondaryLabel">未加载到车辆列表，请先登录。</Text>
-          )
         ) : null}
       </Section>
 
-      {loadSession() && vehicles.length > 0 ? (
+      {loggedIn && vehicles.length > 0 ? (
         <Section
           header={<Text font="headline">能源类型</Text>}
           footer={<Text font="caption">自动识别失败或不准时，可在此手动指定当前车辆的能源类型。</Text>}
@@ -383,7 +418,7 @@ export function ConnectionPage() {
         footer={<Text font="caption">宝马新版登录协议新增了设备校验，脚本无法直连登录；登录与令牌刷新改由第三方辅助服务（106.53.206.145，非 BMW 官方）代为完成，车辆数据仍直连宝马官方。首次登录前会弹窗征得同意。</Text>}
       />
 
-      {!loggedIn ? (
+      {!loggedIn && !checking && !retryable ? (
         <>
           <Section
             header={<Text font="headline">BMW 账号</Text>}
@@ -417,9 +452,12 @@ export function ConnectionPage() {
         </>
       ) : null}
 
-      <Section header={<Text font="headline">会话管理</Text>}>
-        <Button title="退出 BMW 会话" systemImage="rectangle.portrait.and.arrow.right" role="destructive" action={signOut} />
-      </Section>
+      {loggedIn || retryable ? (
+        <Section header={<Text font="headline">会话管理</Text>}>
+          <Button title={loggedIn ? "退出 BMW 会话" : "清除本机登录信息"} systemImage="rectangle.portrait.and.arrow.right" role="destructive"
+            disabled={busy} action={signOut} />
+        </Section>
+      ) : null}
     </List>
   )
 }
