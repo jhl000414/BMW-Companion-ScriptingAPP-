@@ -25,7 +25,7 @@ import { loadCustomWallpaper } from "./assets"
 import { isLightGradient, resolveWallpaperKind, wallpaperGradient } from "./wallpaper"
 import { isLockScreenFamily, LockScreenWidget } from "./lock-screen"
 import { BrandLogo } from "./brand-logo"
-import { batteryPercentOf, consumptionDisplay, doorWindowStatus, formatSyncTime, fuelPercentOf, lockInfo, primaryEnergyPercent, displaySafety } from "./formatters"
+import { batteryPercentOf, consumptionDisplay, consumptionUnavailableText, doorWindowStatus, formatSyncTime, fuelPercentOf, lockInfo, primaryEnergyPercent, displaySafety } from "./formatters"
 import { refreshConnectedSnapshot } from "./refresh"
 import { loadAdaptiveWidgetMap, WidgetMapView, type WidgetMap } from "./map-snapshot"
 import {
@@ -192,7 +192,7 @@ function consumptionText(snapshot: VehicleSnapshot): string {
   const mode = loadSettings().fuelConsumptionMode ?? "lastTrip"
   const display = consumptionDisplay(snapshot, mode)
   const raw = display?.text
-  if (raw == null) return "—"
+  if (raw == null) return consumptionUnavailableText(snapshot) === "行程数据未开启" ? "未开启" : "—"
   // 中号/大号组件空间有限，去掉“/100km”后缀（如 L/100km → L，kWh/100km → kWh；
   // 混动的字符串油耗同样去掉，如 “6.5 L/100km · 14.2 kWh/100km” → “6.5 L · 14.2 kWh”）。
   return raw.replace(/\/100km/g, "")

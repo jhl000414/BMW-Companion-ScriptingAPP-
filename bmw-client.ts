@@ -136,7 +136,9 @@ export function isSessionExpiredError(error: unknown): boolean {
 }
 
 function knownState(value: unknown): KnownState {
-  return value === "CLOSED" ? "closed" : value === "OPEN" ? "open" : "unknown"
+  const state = typeof value === "string" ? value.trim().toUpperCase() : ""
+  if (state === "CLOSED") return "closed"
+  return /^(?:OPEN|OPENED|AJAR|PARTIALLY_OPEN|TILTED)$/.test(state) ? "open" : "unknown"
 }
 
 function lockState(value: unknown): LockState {
@@ -312,26 +314,45 @@ export function checkDetail(item: any): string | undefined {
   return undefined
 }
 
-// 识别逻辑①：vehicle-data/profile 接口的 driveTrain 直接字段（COMBUSTION / ELECTRIC / HYBRID / MILD_HYBRID）。
-// 这是最可靠的驱动类型来源，替代基于车况能源字段的推断。
-function driveTypeFromProfile(profile?: Record<string, any> | null): "fuel" | "electric" | "hybrid" | "unknown" {
-  const dt = typeof profile?.driveTrain === "string" ? profile.driveTrain.trim().toUpperCase() : ""
-  if (!dt) return "unknown"
-  // 48V 轻混（MILD_HYBRID / MHEV / 48V）本质是燃油车：不能纯电行驶，按燃油车处理，避免误标混动
-  if (/MHEV|MILD_HYBRID|48V/.test(dt)) return "fuel"
-  if (/HYBRID|PHEV/.test(dt)) return "hybrid"
-  if (/ELECTRIC|BEV/.test(dt)) return "electric"
-  if (/COMBUSTION|^CO$|FUEL|ICE|DIESEL|GASOLINE|PETROL/.test(dt)) return "fuel"
-  return "unknown"
+// 只遍历档案和 cnData 的车辆属性，不搜索昵称、历史行程或用户配置。
+function vehicleFields(root?: Record<string, any> | null): Record<string, any>[] {
+  if (!root) return []
+  const fields = [root]
+  for (const row of [root, root.data, root.profile, root.data?.profile, root.vehicleProfile,
+                     root.data?.vehicleProfile, root.vehicleData, root.data?.vehicleData]) {
+    if (!row || typeof row !== "object") continue
+    if (row !== root) fields.push(row)
+    for (const child of [row.properties, row.attributes, row.technicalData, row.body, row.vehicleProperties]) {
+      if (child && typeof child === "object") fields.push(child)
+    }
+  }
+  return fields
 }
 
-// 48V 轻混平台标记（MILD_HYBRID / MHEV / 48V）：归类燃油车，但 UI 标注“（48V 轻混）”
-function isMildHybridProfile(profile?: Record<string, any> | null): boolean {
-  const dt = typeof profile?.driveTrain === "string" ? profile.driveTrain.trim().toUpperCase() : ""
-  return /MHEV|MILD_HYBRID|48V/.test(dt)
+function driveInfo(profile?: Record<string, any> | null): { type: VehicleSnapshot["energy"]["type"]; mild: boolean } {
+  for (const source of vehicleFields(profile)) {
+    for (const raw of [source.driveTrain, source.driveTrainType, source.drivetrain, source.drivetrainType,
+                       source.propulsionType, source.powerTrainType, source.powertrainType, source.energyType]) {
+      const value = typeof raw === "string" ? raw : raw?.type ?? raw?.value ?? raw?.code ?? raw?.driveTrainType
+      if (typeof value !== "string") continue
+      const dt = value.trim().toUpperCase().replace(/[ -]+/g, "_")
+      if (/MHEV|MILD_?HYBRID|48_?V/.test(dt)) return { type: "fuel", mild: true }
+      if (/HYBRID|PHEV|^HEV$/.test(dt)) return { type: "hybrid", mild: false }
+      if (/ELECTRIC|BEV|^EV$/.test(dt)) return { type: "electric", mild: false }
+      if (/COMBUSTION|^CO$|^FUEL$|(?:^|_)ICEV?(?:$|_)|DIESEL|GASOLINE|PETROL/.test(dt)) return { type: "fuel", mild: false }
+    }
+  }
+  return { type: "unknown", mild: false }
 }
 
-// 拉取车辆数据档案（vehicle-data/profile），取 driveTrain 直接字段
+function driveTypeFromProfile(profile?: Record<string, any> | null) {
+  return driveInfo(profile).type
+}
+
+function isMildHybridProfile(profile?: Record<string, any> | null) {
+  return driveInfo(profile).mild
+}
+
 async function fetchVehicleProfile(
   session: BMWSessionSecrets,
   vin: string,
@@ -375,18 +396,20 @@ export function chargingState(electric: Record<string, any>): ChargingState {
 function bodyMetadata(vehicle: RawVehicle, profile?: Record<string, unknown> | null) {
   let doorCount: VehicleSnapshot["identity"]["doorCount"]
   let bodyCode: string | undefined
-  for (const source of [profile, vehicle, vehicle.properties]) {
-    if (!source) continue
-    for (const value of [source.numberOfDoors, source.doorCount]) {
+  for (const source of [...vehicleFields(profile), ...vehicleFields(vehicle)]) {
+    for (const value of [source.numberOfDoors, source.doorCount, source.numberOfSideDoors, source.sideDoorCount,
+                         source.doorsCount, source.numDoors, source.numOfDoors, source.doors]) {
       const count = typeof value === "string" && /^[2-5]$/.test(value.trim()) ? Number(value) : value
       // 来源冲突时保留后排检查，不能因另一来源写了两门而忽略四门车后排。
       if (count === 2 || count === 3 || count === 4 || count === 5) {
         if (!doorCount || (doorCount < 4 && count >= 4)) doorCount = count
       }
     }
-    for (const value of [source.bodyCode, source.developmentCode, source.seriesCode]) {
-      if (!bodyCode && typeof value === "string" && /^[A-Z][0-9]{2}$/i.test(value.trim())) {
-        bodyCode = value.trim().toUpperCase()
+    for (const value of [source.bodyCode, source.developmentCode, source.seriesCode, source.series?.code,
+                         source.series, source.developmentSeries, source.developmentSeriesCode, source.chassisCode]) {
+      if (typeof value === "string" && /^[A-Z][0-9]{2}$/i.test(value.trim())) {
+        const code = value.trim().toUpperCase()
+        if (!bodyCode || /^(?:F55|F65|F54|F60|U25|R60|J05)$/.test(code)) bodyCode = code
       }
     }
   }
@@ -396,6 +419,39 @@ function bodyMetadata(vehicle: RawVehicle, profile?: Record<string, unknown> | n
 function hasSideDetails(group: Record<string, unknown>): boolean {
   return ["leftFront", "leftRear", "rightFront", "rightRear"].some(key =>
     Object.prototype.hasOwnProperty.call(group, key))
+}
+
+// 百分比和升数分别校验，保留真实 0，忽略负值哨兵和不兼容单位。
+function quantity(value: any, unit: RegExp): number | undefined {
+  const wrapped = value != null && typeof value === "object"
+  if (wrapped && value.unit != null && !unit.test(String(value.unit).trim())) return
+  const n = finiteNumber(wrapped ? value.value : value)
+  return n != null && n >= 0 ? n : undefined
+}
+
+function percent(...values: unknown[]): number | undefined {
+  for (const value of values) {
+    const n = quantity(value, /^(?:%|percent|percentage)$/i)
+    if (n != null && n <= 100) return n
+  }
+}
+
+function fuelLevel(fuel: Record<string, any> | undefined, vehicle: RawVehicle, profile?: Record<string, unknown> | null) {
+  const liters = (value: unknown) => quantity(value, /^(?:L|liters?|litres?)$/i)
+  const remaining = liters(fuel?.remainingFuelLiters) ?? liters(fuel?.remainingLiters) ?? liters(fuel?.remainingFuelInLiters)
+  const direct = percent(fuel?.remainingFuelPercent, fuel?.remainingFuelPercentage, fuel?.fuelLevelPercent,
+                         fuel?.fuelPercent, fuel?.levelPercent)
+  if (direct != null || remaining == null) return { remaining, level: direct }
+  // 不按车型硬编码油箱容积，也不用续航倒推油耗。
+  for (const row of [fuel, ...vehicleFields(profile), ...vehicleFields(vehicle)]) {
+    if (!row) continue
+    for (const cap of [row.tankCapacityLiters, row.fuelTankCapacityLiters, row.tankCapacityInLiters,
+                       row.fuelTankCapacityInLiters, row.tankCapacity, row.fuelTankCapacity]) {
+      const capacity = liters(cap)
+      if (capacity != null && capacity > 0 && remaining <= capacity) return { remaining, level: remaining / capacity * 100 }
+    }
+  }
+  return { remaining, level: undefined }
 }
 
 function normalizeVehicle(
@@ -409,12 +465,24 @@ function normalizeVehicle(
   if (!/^[A-HJ-NPR-Z0-9]{17}$/i.test(vin)) throw new Error("VEHICLE_VIN_INVALID")
   const electric = state.electricChargingState
   const fuel = state.combustionFuelLevel
-  const batteryPercent = finiteNumber(electric?.chargingLevelPercent)
-  const fuelPercent = finiteNumber(fuel?.remainingFuelPercent)
-  const range = finiteNumber(electric?.range ?? fuel?.range)
-  // 能源类型只认两个逻辑：1) profile 的 driveTrain 直接字段；2) 用户手动覆盖（applyEnergyOverride，见 storage）。
-  // 不再基于车况能源字段推断，避免纯电车因接口返回空油量对象被误判成混动。
-  const energyType = profileType
+  const batteryPercent = percent(electric?.chargingLevelPercent)
+  const { remaining: remainingLiters, level: fuelPercent } = fuelLevel(fuel, vehicle, profile)
+  const rangeKm = (raw: unknown) => quantity(raw, /^(?:km|kilometers?|kilometres?)$/i)
+  const electricRange = rangeKm(electric?.range)
+  const fuelRange = rangeKm(fuel?.range) ?? rangeKm(fuel?.rangeKm)
+  let energyType = profileType
+  if (energyType === "unknown" && typeof vehicle.brand === "string" && vehicle.brand.trim().toUpperCase() === "MINI") {
+    const listed = driveInfo(vehicle)
+    energyType = listed.type
+    mildHybrid = listed.mild
+    // 只有正的真实燃油读数、且无电驱证据时才兜底。空油量对象不能证明是油车。
+    const electricEvidence = batteryPercent != null || (electricRange ?? 0) > 0 ||
+      (electric != null && chargingState(electric) !== "unknown")
+    if (energyType === "unknown" && !electricEvidence && ((remainingLiters ?? 0) > 0 || (fuelPercent ?? 0) > 0)) {
+      energyType = "fuel"
+    }
+  }
+  const range = energyType === "fuel" ? fuelRange ?? electricRange : electricRange ?? fuelRange
   // 主量：油车=油量%，电车=电量%，混动优先电量再油量（油量/电量不相互兑底）
   const primaryPercent = energyType === "electric"
     ? batteryPercent
@@ -489,11 +557,11 @@ function normalizeVehicle(
     },
     energy: {
       type: energyType,
-      levelPercent: primaryPercent != null && primaryPercent >= 0 && primaryPercent <= 100 ? primaryPercent : undefined,
-      fuelPercent: fuelPercent != null && fuelPercent >= 0 && fuelPercent <= 100 ? fuelPercent : undefined,
-      batteryPercent: batteryPercent != null && batteryPercent >= 0 && batteryPercent <= 100 ? batteryPercent : undefined,
-      remainingLiters: finiteNumber(fuel?.remainingFuelLiters),
-      rangeKm: range != null && range >= 0 ? range : undefined,
+      levelPercent: primaryPercent,
+      fuelPercent,
+      batteryPercent,
+      remainingLiters,
+      rangeKm: range,
       mildHybrid,
     },
     mileageKm: finiteNumber(state.currentMileage),
@@ -605,9 +673,40 @@ interface ConsumptionInfo {
   monthly?: string
 }
 
-// 读取接口现成的平均油耗字段（不推算）
-function consumptionRate(obj: Record<string, any> | undefined): number | undefined {
-  return finiteNumber(obj?.averageConsumption)
+interface ConsumptionResult {
+  info?: ConsumptionInfo
+  status?: string
+}
+
+// 只采用已给出的平均值。周期、燃油和电耗各自解析，不使用总量或续航推算。
+function parseConsumption(response: any): ConsumptionResult {
+  const rawStatus = response?.status ?? response?.widget?.status ?? response?.data?.status
+  const status = typeof rawStatus === "string" && rawStatus.trim() ? rawStatus.trim().slice(0, 60) : undefined
+  const success = (value: unknown) => typeof value === "string" && value.trim().toUpperCase() === "SUCCESS"
+  if (response?.status != null && !success(response.status)) return { status }
+  const data = response?.widget ? response : response?.data
+  if (!success(data?.status ?? response?.status) || !data?.widget) return { status }
+  const { lastTrip, monthly } = data.widget
+  const average = (fallback: string, ...items: any[]): string | undefined => {
+    for (const item of items) {
+      const raw = item?.averageConsumption
+      const value = finiteNumber(raw?.value ?? raw)
+      if (value == null || value <= 0) continue
+      const unit = raw?.unit ?? item.unit
+      return `${Math.round(value * 10) / 10} ${typeof unit === "string" && unit.trim() || fallback}`
+    }
+  }
+  const combine = (fuel?: string, electric?: string) => [fuel, electric].filter(Boolean).join(" · ") || undefined
+  const trip = combine(
+    average("L/100km", lastTrip?.fuelConsumption, lastTrip?.combustionConsumption),
+    average("kWh/100km", lastTrip?.electricConsumption),
+  )
+  const month = combine(
+    average("L/100km", monthly?.totalCombustionConsumption, monthly?.totalFuelConsumption, monthly?.fuelConsumption),
+    average("kWh/100km", monthly?.totalElectricConsumption, monthly?.electricConsumption),
+  )
+  const value = trip ?? month
+  return { info: value ? { value, unit: "", lastTrip: trip, monthly: month } : undefined, status }
 }
 
 // Mirrors the reference widget's sustainability() call:
@@ -616,7 +715,7 @@ async function fetchConsumption(
   session: BMWSessionSecrets,
   vin: string,
   brand: "BMW" | "MINI" = "BMW",
-): Promise<ConsumptionInfo | undefined> {
+): Promise<ConsumptionResult> {
   try {
     const response = await requestJSON<unknown>("/eadrax-suscs/v1/vehicles/sustainability", {
       method: "GET",
@@ -627,47 +726,10 @@ async function fetchConsumption(
         "x-user-agent": brandUserAgent(brand),
       },
     })
-    const result = response as {
-      status?: unknown
-      efficiencyStatisticsKpi?: { value?: unknown; unit?: unknown }
-      widget?: {
-        lastTrip?: {
-          fuelConsumption?: Record<string, any>
-          electricConsumption?: Record<string, any>
-        }
-        monthly?: Record<string, any>
-      }
-    }
-    if (result?.status !== "Success" || !result.widget) return undefined
-    const widget = result.widget
-    const round = (value: number) => Math.round(value * 10) / 10
-
-    // 每种类别取接口现成的平均字段；油耗/电耗分别处理，单位按字段本身来源选择（不按车型硬猜）
-    const unitOf = (obj: Record<string, any> | undefined, fallback: string): string => {
-      const unit = typeof obj?.unit === "string" ? obj.unit.trim() : ""
-      return unit || fallback
-    }
-    const build = (obj: Record<string, any> | undefined, fallbackUnit: string): string | undefined => {
-      const num = consumptionRate(obj)
-      if (num == null || num <= 0) return undefined
-      return `${round(num)} ${unitOf(obj, fallbackUnit)}`
-    }
-    const lastFuel = build(widget.lastTrip?.fuelConsumption, "L/100km")
-    const lastElec = build(widget.lastTrip?.electricConsumption, "kWh/100km")
-    const monFuel = build(widget.monthly?.totalCombustionConsumption, "L/100km")
-    const monElec = build(widget.monthly?.totalElectricConsumption, "kWh/100km")
-
-    // 上次行程（默认展示）：燃油+电耗并存则合并，缺省显示可用的
-    const lastText = [lastFuel, lastElec].filter(Boolean).join(" · ") || undefined
-    // 本月平均
-    const monthText = [monFuel, monElec].filter(Boolean).join(" · ") || undefined
-
-    const primary = lastText ?? monthText
-    if (!primary) return undefined
-    return { value: primary, unit: "", lastTrip: lastText, monthly: monthText }
+    return parseConsumption(response)
   } catch (error) {
     console.warn("sustainability unavailable:", error instanceof Error ? error.message : String(error))
-    return undefined
+    return {}
   }
 }
 
@@ -713,9 +775,11 @@ async function fetchVehicleEntries(
     const connected = entry.vehicleMappingType === "CONNECTED" ||
       entry.isAssociated === true ||
       cn?.cdActiveStatus === "ACTIVATED"
+    // 跨品牌账号的同一辆车可能同时出现在两个列表，后续请求优先使用明确的品牌。
+    const listedBrand = typeof cn?.brand === "string" ? cn.brand.trim().toUpperCase() : ""
     entries.push({
       vin,
-      brand,
+      brand: listedBrand === "MINI" || listedBrand === "BMW" ? listedBrand : brand,
       vehicle: cn ? { ...cn, vin } : ({ ...(entry as RawVehicle), vin } as RawVehicle),
       connected,
     })
@@ -745,8 +809,25 @@ async function fetchAllVehicleEntries(
   const data: Array<{ vin: string; brand: "BMW" | "MINI"; vehicle: RawVehicle; connected: boolean }> = []
   let firstError: unknown
   for (const result of results) {
-    if (result.status === "fulfilled") data.push(...result.value)
-    else if (firstError === undefined) firstError = result.reason
+    if (result.status === "rejected") {
+      if (firstError === undefined) firstError = result.reason
+      continue
+    }
+    for (const entry of result.value) {
+      const existing = data.find(row => row.vin.toUpperCase() === entry.vin.toUpperCase())
+      if (!existing) {
+        data.push(entry)
+        continue
+      }
+      // 另一品牌列表可能只有一个不带品牌的占位项。保留首条顺序，补用完整的同车资料。
+      existing.connected ||= entry.connected
+      const existingBrand = String(existing.vehicle.brand ?? "").trim().toUpperCase()
+      const entryBrand = String(entry.vehicle.brand ?? "").trim().toUpperCase()
+      if (existingBrand !== existing.brand && entryBrand === entry.brand) {
+        existing.brand = entry.brand
+        existing.vehicle = { ...existing.vehicle, ...entry.vehicle }
+      }
+    }
   }
   if (data.length === 0 && firstError !== undefined) throw firstError
   entriesCache = { key: cacheKey, at: Date.now(), data }
@@ -755,11 +836,7 @@ async function fetchAllVehicleEntries(
 
 export async function fetchVehicleList(session: BMWSessionSecrets): Promise<VehicleListItem[]> {
   const items: VehicleListItem[] = []
-  const seen = new Set<string>()
   for (const entry of await fetchAllVehicleEntries(session)) {
-    const upper = entry.vin.toUpperCase()
-    if (seen.has(upper)) continue
-    seen.add(upper)
     items.push({
       vin: entry.vin,
       brand: entry.brand,
@@ -796,7 +873,7 @@ export async function fetchFirstVehicleSnapshot(
         "x-user-agent": brandUserAgent(brand),
       },
     }),
-    // 识别逻辑①：profile 的 driveTrain 直接字段（取不到时返回 unknown，交给用户手动覆盖兑底）
+    // 档案优先，缺失时由 normalizeVehicle 核对 MINI 列表及车况，最后应用手动设置。
     fetchVehicleProfile(session, vin, brand),
     fetchMaintenance(session, vin, brand),
   ])
@@ -805,11 +882,14 @@ export async function fetchFirstVehicleSnapshot(
     normalizeVehicle({ ...vehicle, brand: typeof vehicle.brand === "string" && vehicle.brand.trim() || brand }, stateResponse.state, driveTypeFromProfile(profile), isMildHybridProfile(profile), profile),
   )
   const consumption = await fetchConsumption(session, vin, brand)
-  if (consumption) {
-    snapshot.energy.consumption = consumption.value
-    snapshot.energy.consumptionUnit = consumption.unit
-    if (consumption.lastTrip != null) snapshot.energy.consumptionLastTrip = consumption.lastTrip
-    if (consumption.monthly != null) snapshot.energy.consumptionMonthly = consumption.monthly
+  if (consumption.info) {
+    snapshot.energy.consumption = consumption.info.value
+    snapshot.energy.consumptionUnit = consumption.info.unit
+    if (consumption.info.lastTrip != null) snapshot.energy.consumptionLastTrip = consumption.info.lastTrip
+    if (consumption.info.monthly != null) snapshot.energy.consumptionMonthly = consumption.info.monthly
+  } else if (consumption.status) {
+    // 保留接口状态（如 TripHistoryNotActive），界面据此给出更明确的提示
+    snapshot.energy.consumptionStatus = consumption.status
   }
   // 保养提醒：即将到期/已到期的 CBS 保养项加入「需要关注」
   const maintenanceChecks = buildMaintenanceChecks(maintenance)

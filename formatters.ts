@@ -81,35 +81,43 @@ export function knownStateLabel(value: KnownState, subject: string): string {
   return `${subject}状态未知`
 }
 
-// 只使用官方车型信息，不从用户昵称、上锁状态或后排缺失反推车型。
+// 只使用官方车型信息。省略后排是本次快照的展示决策，不写回门数。
 // “4 系”和“Cooper”等名称本身不能区分两侧门与四侧门。
-export function isTwoDoorModel(model?: string): boolean {
+export function isTwoDoorModel(model?: string, pairedFrontOnly = false): boolean {
   const name = model?.trim().replace(/[‐‑–—_]/g, "-") ?? ""
-  if (!name || /countryman|clubman|aceman|gran\s*[- ]?(?:coup[eé]|tourer)|active\s*tourer|四门|五门|[45]\s*[- ]?(?:door|门)|\b(?:X[246]|iX[246])\b/i.test(name)) return false
+  if (/countryman|clubman|aceman|gran\s*[- ]?(?:coup[eé]|tourer)|active\s*tourer|四门|五门|(?:four|five)\s*[- ]?doors?|[45]\s*[- ]?(?:door|门)|\b(?:i?X[1-7]|F55|F65|F54|F60|U25|R60|J05|\d{3}Li|sedan|touring)\b/i.test(name)) return false
+  // Cooper、Cooper S、JCW 等同名车型，须有前门、前窗两组分项互相印证。
+  if (pairedFrontOnly) return true
   return /\b(?:Z[1348]|i8|M2|M4|J01|F56|F57|F66|F67|R56|R57)\b|\b(?:2|3|two|three)\s*[- ]?doors?\b|(?:两|双|二|三|2|3)门|cabrio|convertible|roadster|\bcoup[eé](?:\b|$)|敞篷/i.test(name) ||
     /^(?:mini\s*)?(?:electric\s*)?cooper\s*(?:se|e)(?:\s+electric)?$/i.test(name)
 }
 
-function twoSideDoors(identity: VehicleSnapshot["identity"]): boolean {
+function twoSideDoors(snapshot: VehicleSnapshot): boolean {
+  const { identity, access } = snapshot
+  const { doorStates, windowStates } = access
+  // 任一实际后排信号都不能忽略。四窗两门（或反过来）按缺项处理。
+  if (hasRearReading(doorStates) || hasRearReading(windowStates)) return false
   // 部分车型的 3/5 门计数包含尾门。
   const count = identity.doorCount
   if (count === 2 || count === 3) return true
   if (count === 4 || count === 5) return false
   const code = identity.bodyCode?.toUpperCase()
   if (code && /^(?:J01|F56|F57|F66|F67|R56|R57|G29|G42|G87|G22|G23|G82|G83)$/.test(code)) return true
-  if (code && /^(?:F55|F65|F54|F60|U25|J05|F44|F74|G26|G16)$/.test(code)) return false
-  return isTwoDoorModel(identity.model)
+  if (code && /^(?:F55|F65|F54|F60|R60|U25|J05|F44|F74|G26|G16)$/.test(code)) return false
+  const bothFront = (parts: SideStates) => reported(parts?.leftFront) && reported(parts?.rightFront)
+  return isTwoDoorModel(identity.model, bothFront(doorStates) && bothFront(windowStates))
 }
 
 type SideStates = VehicleSnapshot["access"]["doorStates"]
 const reported = (state?: KnownState) => state === "closed" || state === "open"
 
+const hasRearReading = (parts: SideStates) => reported(parts?.leftRear) || reported(parts?.rightRear)
+
 // 分别处理门和窗。有可靠分项时优先使用分项，明确的“开”始终优先。
 // 接口只给汇总时采用该组的汇总；绝不把没收到另一组状态当成已关闭。
-function accessGroup(parts: SideStates, combined: KnownState, twoDoor: boolean, label: "车门" | "车窗") {
-  const hasRear = reported(parts?.leftRear) || reported(parts?.rightRear)
-  const hasDetail = hasRear || reported(parts?.leftFront) || reported(parts?.rightFront)
-  const showRear = hasDetail && (!twoDoor || hasRear)
+function accessGroup(parts: SideStates, combined: KnownState, twoDoor: boolean, label: "车门" | "车窗", requireDetails: boolean) {
+  const hasDetail = hasRearReading(parts) || reported(parts?.leftFront) || reported(parts?.rightFront)
+  const showRear = hasDetail && !twoDoor
   const opened: string[] = []
   let missing = false
   if (parts && hasDetail) {
@@ -127,7 +135,7 @@ function accessGroup(parts: SideStates, combined: KnownState, twoDoor: boolean, 
   const summaryOnlyOpen = !opened.length && combined === "open"
   const state: KnownState = opened.length || summaryOnlyOpen ? "open"
     : hasDetail ? (missing ? "unknown" : "closed")
-    : combined === "closed" ? "closed" : "unknown"
+    : !requireDetails && combined === "closed" ? "closed" : "unknown"
   const message = opened.length > 1 ? "多个" + label + "未关闭"
     : opened.length ? opened[0] + "未关闭" : summaryOnlyOpen ? "有" + label + "未关闭" : null
   return { parts: hasDetail ? parts : undefined, showRear, state, message, summaryOnlyOpen }
@@ -136,10 +144,15 @@ function accessGroup(parts: SideStates, combined: KnownState, twoDoor: boolean, 
 // 详情、首页、桌面组件和快捷指令共用相同的门窗范围。
 export function doorWindowDetails(snapshot: VehicleSnapshot) {
   const a = snapshot.access
-  const twoDoor = twoSideDoors(snapshot.identity)
+  const twoDoor = twoSideDoors(snapshot)
+  // MINI 一组有四个明确分项时，另一组整组缺报也提示缺项。
+  // 两组都只有汇总时仍分别采用汇总状态。BMW 原有的单组汇总回退保持不变。
+  const mini = snapshot.identity.brand?.trim().toUpperCase() === "MINI"
+  const fourReadings = (parts: SideStates) => mini && reported(parts?.leftFront) && reported(parts?.rightFront) &&
+    reported(parts?.leftRear) && reported(parts?.rightRear)
   return {
-    doors: accessGroup(a.doorStates, a.doors, twoDoor, "车门"),
-    windows: accessGroup(a.windowStates, a.windows, twoDoor, "车窗"),
+    doors: accessGroup(a.doorStates, a.doors, twoDoor, "车门", fourReadings(a.windowStates)),
+    windows: accessGroup(a.windowStates, a.windows, twoDoor, "车窗", fourReadings(a.doorStates)),
   }
 }
 
@@ -265,6 +278,13 @@ export function consumptionDisplay(
   if (last != null) return { label: "上次行程", text: last }
   if (monthly != null) return { label: "本月平均", text: monthly }
   return undefined
+}
+
+// 能耗取不到时的提示文案：接口明确告知行程数据未开启时，引导用户去 App/车机打开
+ export function consumptionUnavailableText(snapshot: VehicleSnapshot): string {
+  const status = snapshot.energy.consumptionStatus?.trim().toLowerCase() ?? ""
+  if (status === "triphistorynotactive") return "行程数据未开启"
+  return "能耗不可用"
 }
 
 export function chargingLabel(state: ChargingState): string {

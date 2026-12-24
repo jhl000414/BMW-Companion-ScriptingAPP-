@@ -46,6 +46,7 @@ import {
   batteryPercentOf,
   chargingLabel,
   consumptionDisplay,
+  consumptionUnavailableText,
   displayAddress,
   doorWindowStatus,
   formatRelativeTime,
@@ -254,11 +255,19 @@ function fuelElectricityLabel(snapshot: VehicleSnapshot): string {
   return "油量"
 }
 
+// 有些燃油车只返回剩余升数，不能据此推断百分比。真实的 0 L 仍要显示。
+function remainingFuelText(snapshot: VehicleSnapshot): string | undefined {
+  const { type, remainingLiters } = snapshot.energy
+  if (type === "electric" || remainingLiters == null || !Number.isFinite(remainingLiters) || remainingLiters < 0) return
+  return `${Math.round(remainingLiters * 10) / 10} L`
+}
+
 // 能源量数值：按类型输出油量/电量（混动同时输出两者）；油量与电量独立，不相互兑底
 function fuelElectricityValue(snapshot: VehicleSnapshot): string {
-  const fuel = fuelPercentOf(snapshot)
-  const battery = batteryPercentOf(snapshot)
-  const fuelText = fuel != null ? `油量 ${Math.round(fuel)}%` : null
+  const fuel = snapshot.energy.type === "electric" ? undefined : fuelPercentOf(snapshot)
+  const battery = snapshot.energy.type === "fuel" ? undefined : batteryPercentOf(snapshot)
+  const oil = fuel != null ? `${Math.round(fuel)}%` : remainingFuelText(snapshot)
+  const fuelText = oil != null ? `油量 ${oil}` : null
   const batteryText = battery != null ? `电量 ${Math.round(battery)}%` : null
   const parts = [energyTypeLabel(snapshot), fuelText, batteryText].filter((value): value is string => Boolean(value))
   if (parts.length === 1) parts.push("暂无数据")
@@ -275,8 +284,9 @@ function energyTypeLabel(snapshot: VehicleSnapshot): string {
 }
 
 function EnergyHero({ snapshot }: { snapshot: VehicleSnapshot }) {
-  // 能源百分比缺失时保持 undefined（界面显示占位），不要把未知当 0%
+  // 百分比缺失时直接显示升数或占位，不创建会显示空油箱的 Gauge。
   const level = primaryEnergyPercent(snapshot)
+  const liters = remainingFuelText(snapshot)
   const range = snapshot.energy.rangeKm
   const electric = snapshot.energy.type === "electric"
   // 能耗按设置选择类别展示（上次行程 / 本月平均）；实际数据取自哪个周期，标题就显示哪个
@@ -313,16 +323,24 @@ function EnergyHero({ snapshot }: { snapshot: VehicleSnapshot }) {
       clipShape={{ type: "rect", cornerRadius: 24, style: "continuous" }}
       frame={{ maxWidth: Infinity, alignment: "leading" }}
     >
-      <Gauge
-        value={level ?? 0}
-        min={0}
-        max={100}
-        gaugeStyle="accessoryCircularCapacity"
-        tint={ACCENT}
-        label={<Image systemName={electric ? "bolt.fill" : "fuelpump.fill"} />}
-        currentValueLabel={<Text font="headline" fontWeight="bold">{level != null ? `${Math.round(level)}%` : "—"}</Text>}
-        frame={{ width: 76, height: 76 }}
-      />
+      {level != null && Number.isFinite(level) && level >= 0 && level <= 100 ? (
+        <Gauge
+          value={level}
+          min={0}
+          max={100}
+          gaugeStyle="accessoryCircularCapacity"
+          tint={ACCENT}
+          label={<Image systemName={electric ? "bolt.fill" : "fuelpump.fill"} />}
+          currentValueLabel={<Text font="headline" fontWeight="bold">{`${Math.round(level)}%`}</Text>}
+          frame={{ width: 76, height: 76 }}
+        />
+      ) : (
+        <VStack spacing={4} frame={{ width: 76, height: 76 }} foregroundStyle={ACCENT}
+          accessibilityLabel={liters ? `剩余油量 ${liters}` : `${fuelElectricityLabel(snapshot)}暂无数据`}>
+          <Image systemName={electric ? "bolt.fill" : "fuelpump.fill"} font={19} />
+          <Text font={21} fontWeight="bold" lineLimit={1} minScaleFactor={0.7} monospacedDigit>{liters ?? "—"}</Text>
+        </VStack>
+      )}
       <VStack alignment="leading" spacing={2} layoutPriority={2} frame={{ maxWidth: Infinity, alignment: "leading" }}>
         <Text font="caption" foregroundStyle="secondaryLabel" lineLimit={1} minScaleFactor={0.7}>
           预计剩余续航
@@ -349,7 +367,7 @@ function EnergyHero({ snapshot }: { snapshot: VehicleSnapshot }) {
             </HStack>
           </VStack>
         ) : (
-          <Text font="caption2" foregroundStyle="secondaryLabel" lineLimit={1}>能耗不可用</Text>
+          <Text font="caption2" foregroundStyle="secondaryLabel" lineLimit={1}>{consumptionUnavailableText(snapshot)}</Text>
         )}
       </VStack>
       {carImage ? (
@@ -502,10 +520,10 @@ function StatusDetailsPage({ showClose = false }: { showClose?: boolean }) {
               </HStack>
             ) : null}
           </>
-        ) : snapshot.access.doors !== "unknown" ? (
-          <AccessRow icon="car.top.door.front.left.open" label="车门" state={snapshot.access.doors} />
+        ) : doors.state !== "unknown" ? (
+          <AccessRow icon="car.top.door.front.left.open" label="车门" state={doors.state} />
         ) : (
-          <Text font="caption" foregroundStyle="secondaryLabel">该车辆未提供车门状态数据。</Text>
+          <Text font="caption" foregroundStyle="secondaryLabel">未收到车门分项数据。</Text>
         )}
         {doors.parts && doors.summaryOnlyOpen ? (
           <Text font="caption" foregroundStyle="#FF9F0A">车辆上报有车门未关闭，具体位置未确认。</Text>
@@ -525,10 +543,10 @@ function StatusDetailsPage({ showClose = false }: { showClose?: boolean }) {
               </HStack>
             ) : null}
           </>
-        ) : snapshot.access.windows !== "unknown" ? (
-          <AccessRow icon="car.window.left" label="车窗" state={snapshot.access.windows} />
+        ) : windows.state !== "unknown" ? (
+          <AccessRow icon="car.window.left" label="车窗" state={windows.state} />
         ) : (
-          <Text font="caption" foregroundStyle="secondaryLabel">该车辆未提供车窗状态数据。</Text>
+          <Text font="caption" foregroundStyle="secondaryLabel">未收到车窗分项数据。</Text>
         )}
         {windows.parts && windows.summaryOnlyOpen ? (
           <Text font="caption" foregroundStyle="#FF9F0A">车辆上报有车窗未关闭，具体位置未确认。</Text>

@@ -1,5 +1,5 @@
 // 版本号与更新日志（用于「更新展示」sheet 与设置页版本号）
-export const CURRENT_VERSION = "0.6.14"
+export const CURRENT_VERSION = "0.6.16"
 
 export interface VersionNote {
   version: string
@@ -10,6 +10,21 @@ export interface VersionNote {
 // 按新→旧排列，最多保留近 5 条（slice 兜底，超出自动截断；发版时也建议删除最旧条目）。
 // 新增版本时在顶部加一条，并把 CURRENT_VERSION 同步更新。
 export const CHANGELOG: VersionNote[] = [
+  {
+    version: "0.6.16",
+    title: "行程数据提示",
+    notes: [
+      "车机/账号未开启行程数据时，首页与组件不再笼统显示能耗不可用，而是提示「行程数据未开启」，去 MINI/My BMW 开启行程数据后即可显示油耗。",
+    ],
+  },
+  {
+    version: "0.6.15",
+    title: "优化车况显示",
+    notes: [
+      "优化三门 MINI 的门窗判断。门窗读数不齐或有门窗打开时，依然会提醒。",
+      "部分车型只上报剩余油量，车况页现在可以直接显示升数。",
+    ],
+  },
   {
     version: "0.6.14",
     title: "优化锁屏组件",
