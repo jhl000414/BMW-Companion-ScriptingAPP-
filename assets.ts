@@ -1,7 +1,7 @@
 // 自定义素材（车辆图 / 组件壁纸）
 // 统一存放在 App Group 目录：主 App 与桌面组件都能读取，退出登录/清理缓存不会丢。
 // 命名带脚本命名空间，同一设备安装多个本脚本时互不覆盖。
-import { scriptKeyNamespace } from "./storage"
+import { loadSettings, scriptKeyNamespace } from "./storage"
 
 // 车辆图最长边（组件里最大也就 ~200pt，1600px 足够清晰且体积可控）
 const CAR_MAX_EDGE = 1600
@@ -56,22 +56,31 @@ function writeImage(image: UIImage, path: string, jpeg: boolean): void {
 
 // ---------- 自定义车辆图 ----------
 
-export function hasCustomCarImage(vin?: string): boolean {
+function activeCarPath(vin?: string): string | null {
   try {
-    if (FileManager.existsSync(customCarImagePath(vin))) return true
-    // 兼容旧版：按 VIN 读不到时回退到脚本级共享文件
-    return Boolean(vin && vin.trim()) && FileManager.existsSync(customCarImagePath())
-  } catch {
-    return false
-  }
+    const key = vin?.trim().toUpperCase()
+    const settings = loadSettings()
+    if (key) {
+      if (settings.customCarImageEnabledByVin?.[key] === false) return null
+      const path = customCarImagePath(key)
+      if (FileManager.existsSync(path)) return path
+    }
+    // 旧版仅有本地文件，无更新时间。明确恢复默认后，演示模式也要忽略旧图。
+    if (settings.customCarImageEnabled === false && settings.customCarImageUpdatedAt) return null
+    const legacy = customCarImagePath()
+    if (FileManager.existsSync(legacy)) return legacy
+  } catch {}
+  return null
+}
+
+export function hasCustomCarImage(vin?: string): boolean {
+  return !!activeCarPath(vin)
 }
 
 export function loadCustomCarImage(vin?: string): UIImage | null {
   try {
-    if (FileManager.existsSync(customCarImagePath(vin))) return UIImage.fromFile(customCarImagePath(vin))
-    // 兼容旧版：没有按 VIN 保存过的图片时用脚本级共享图兑底
-    if (vin && vin.trim() && FileManager.existsSync(customCarImagePath())) return UIImage.fromFile(customCarImagePath())
-    return null
+    const path = activeCarPath(vin)
+    return path ? UIImage.fromFile(path) : null
   } catch {
     return null
   }

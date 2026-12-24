@@ -80,6 +80,7 @@ export const defaultSettings: CompanionSettings = {
   lastSeenVersion: "",
   alwaysDarkBackground: false,
   holidayThemesEnabled: true,
+  holidayThemesAutomatic: true,
   energyTypeOverrides: {},
   fuelConsumptionMode: "lastTrip",
   customCarImageUrl: "",

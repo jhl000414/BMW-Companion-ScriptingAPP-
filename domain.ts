@@ -1,3 +1,5 @@
+import type { HolidayId } from "./holiday-calendar"
+
 export type EnergyType = "fuel" | "electric" | "hybrid" | "unknown"
 export type KnownState = "closed" | "open" | "unknown"
 export type LockState = "locked" | "unlocked" | "unknown"
@@ -123,8 +125,10 @@ export interface CompanionSettings {
   lastSeenVersion?: string
   // 浅色模式下也强制组件使用深色背景
   alwaysDarkBackground?: boolean
-  // 默认开启，假期开始前三个自然日至假期最后一天使用节日外观。
+  // 旧版总开关保持原值。自动模式默认开启，关闭总开关时保留模式和手动选择。
   holidayThemesEnabled?: boolean
+  holidayThemesAutomatic?: boolean
+  fixedHolidayTheme?: HolidayId
   // 手动能源类型覆盖（按 VIN 兑底，key 为 VIN；自动识别失败/有误时用户可手动指定）
   energyTypeOverrides?: Record<string, "fuel" | "electric" | "hybrid">
   // 连接页加群提示横幅最近一次关闭的日期（YYYY-MM-DD）：当天关闭后不再显示，次日恢复

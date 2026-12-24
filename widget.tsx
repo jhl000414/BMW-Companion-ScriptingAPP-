@@ -14,9 +14,9 @@ import {
   ZStack,
 } from "scripting"
 import type { VehicleSnapshot, WidgetAppearance } from "./domain"
-import { nextHolidayChange, type HolidayId } from "./holiday-calendar"
+import { getHoliday, nextHolidayChange, type HolidayId } from "./holiday-calendar"
 import { savedSchedules, syncSchedules } from "./holiday-sync"
-import { holidayForWidget, HOLIDAYS } from "./holiday-themes"
+import { holidayMode, HOLIDAYS } from "./holiday-themes"
 import { holidayWallpaper } from "./holiday-art"
 import { meterSVG } from "./holiday-meter"
 import { fetchOfficialCarImage, loadCachedCarImage } from "./bmw-client"
@@ -737,12 +737,12 @@ async function main() {
     const themedSize = family === "systemSmall" || family === "systemMedium" || family === "systemLarge"
     const allowTheme = themedSize && !systemDrawnBackground
     const privacy = resolvePrivacy(parameter, settings)
-    const automatic = allowTheme && settings.holidayThemesEnabled !== false &&
-      (!parameter.holidayPreview || parameter.holidayPreview === "auto")
+    const mode = allowTheme ? holidayMode(settings, parameter.holidayPreview) : null
+    const automatic = mode === "auto"
     if (automatic && !privacy && !parameter.holidayPreview) await syncSchedules(new Date(), true)
     const now = new Date()
     const schedules = automatic ? savedSchedules(now.getFullYear()) : undefined
-    HOLIDAY = allowTheme ? holidayForWidget(settings.holidayThemesEnabled !== false, parameter.holidayPreview, now, schedules) : null
+    HOLIDAY = mode === "auto" ? getHoliday(now, schedules) : mode
     const wallpaperKind = systemDrawnBackground || family === "accessoryRectangular" || HOLIDAY
       ? "none"
       : resolveWallpaperKind(settings)
@@ -773,7 +773,7 @@ async function main() {
     // 车况未到刷新时间也要能补底图或切换深浅色。和首次加载车图并行，等两者完成再退出扩展。
     const [car, mapImage] = await Promise.all([
       needsCar && !cachedCar ? Promise.race([
-        fetchOfficialCarImage(snapshot),
+        fetchOfficialCarImage(snapshot, true),
         new Promise<null>(resolve => setTimeout(() => resolve(null), 6000)),
       ]) : cachedCar,
       large && !privacy ? loadAdaptiveWidgetMap(snapshot, APPEARANCE) : null,

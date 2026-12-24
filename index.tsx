@@ -33,7 +33,8 @@ import { ConnectionPage } from "./connection-page"
 import { CustomizePage } from "./customize-page"
 import { WidgetPreviewPage } from "./widget-preview-page"
 import { syncSchedules } from "./holiday-sync"
-import { fetchOfficialCarImage, loadCachedCarImage } from "./bmw-client"
+import { holidayMode } from "./holiday-themes"
+import { checkOfficialCarImage, loadCachedCarImage } from "./bmw-client"
 import { BrandLogo } from "./brand-logo"
 import { refreshMapSnapshot } from "./map-snapshot"
 import { refreshConnectedSnapshot } from "./refresh"
@@ -292,12 +293,17 @@ function EnergyHero({ snapshot }: { snapshot: VehicleSnapshot }) {
       setCarImage(cached)
     } else {
       setCarImage(null)
-      fetchOfficialCarImage(snapshot)
-        .then(img => { if (!cancelled && img) setCarImage(img) })
+      checkOfficialCarImage(snapshot)
+        .then(result => {
+          if (cancelled) return
+          if (result.image) setCarImage(loadCachedCarImage(snapshot) ?? result.image)
+          if (result.saved) Widget.reloadAll()
+        })
         .catch(() => {})
     }
     return () => { cancelled = true }
-  }, [snapshot.vin, carImageKey])
+  // 同一辆车首次下载失败，刷新车况获得新快照后也应重新检查。
+  }, [snapshot, carImageKey])
   return (
     <HStack
       spacing={12}
@@ -972,7 +978,7 @@ function DashboardPage() {
       onAppear={() => {
         reloadFromStorage()
         const settings = loadSettings()
-        if (settings.holidayThemesEnabled !== false && !settings.privacyMode) {
+        if (holidayMode(settings) === "auto" && !settings.privacyMode) {
           void syncSchedules(new Date()).then(changed => { if (changed) Widget.reloadAll() }).catch(() => {})
         }
         // 每次打开首页自动刷新车况（5 分钟内数据较新则跳过，避免频繁请求）

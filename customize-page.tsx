@@ -21,14 +21,12 @@ import {
 } from "scripting"
 import {
   downloadCustomCarImage,
-  hasCustomCarImage,
   hasWallpaperSource,
   loadCustomCarImage,
   loadCustomWallpaper,
   loadWallpaperSource,
   pickCarImageFromLibrary,
   pickWallpaperSource,
-  removeCustomCarImage,
   removeCustomWallpaper,
 } from "./assets"
 import {
@@ -42,38 +40,53 @@ import { customCarImageConfig, customDisplayNameFor, loadSettings, loadSnapshot,
 import { formatSyncTime } from "./formatters"
 import { WidgetPreviewPage } from "./widget-preview-page"
 import { WallpaperCropSheet } from "./wallpaper-crop-sheet"
-import type { WallpaperKind } from "./domain"
+import type { CompanionSettings, WallpaperKind } from "./domain"
+import { getHoliday } from "./holiday-calendar"
+import { savedSchedules } from "./holiday-sync"
+import { DEFAULT_FIXED_THEME, HOLIDAYS, HOLIDAY_IDS, holidayMode, isHolidayId } from "./holiday-themes"
 
 const ACCENT = "#166DFF"
 
-// 设置和首页调色盘各有一个入口。返回页面时重读共享设置，避免两个开关显示不同步。
-function useWidgetAppearanceSettings() {
-  const initial = loadSettings()
-  const [alwaysDark, setAlwaysDark] = useState(initial.alwaysDarkBackground === true)
-  const [holidayEnabled, setHolidayEnabled] = useState(initial.holidayThemesEnabled !== false)
-  const syncAppearance = () => {
-    const saved = loadSettings()
-    setAlwaysDark(saved.alwaysDarkBackground === true)
-    setHolidayEnabled(saved.holidayThemesEnabled !== false)
-  }
-  const persistAlwaysDark = (value: boolean) => {
-    setAlwaysDark(value)
-    saveSettings({ ...loadSettings(), alwaysDarkBackground: value })
+type CarSource = "official" | "library" | "url"
+
+function savedCarSource(image: UIImage | null, url: string): CarSource {
+  return !image ? "official" : url ? "url" : "library"
+}
+
+type AppearanceSettings = Pick<CompanionSettings,
+  "alwaysDarkBackground" | "holidayThemesEnabled" | "holidayThemesAutomatic" | "fixedHolidayTheme">
+
+// 首页调色盘和设置指向同一页。只写入本次改动，返回时重新读取共享设置。
+function useWidgetAppearanceSettings(initial: AppearanceSettings) {
+  const [appearance, setAppearance] = useState<AppearanceSettings>(initial)
+  const syncAppearance = () => setAppearance(loadSettings())
+  const persist = (patch: Partial<AppearanceSettings>) => {
+    setAppearance(saveSettings({ ...loadSettings(), ...patch }))
     Widget.reloadAll()
   }
-  const persistHoliday = (value: boolean) => {
-    setHolidayEnabled(value)
-    saveSettings({ ...loadSettings(), holidayThemesEnabled: value })
-    Widget.reloadAll()
+  const setAutomatic = (value: boolean) => {
+    const patch: Partial<AppearanceSettings> = { holidayThemesAutomatic: value }
+    // 只在首次进入手动模式时选定一套主题，之后切换模式都沿用上次的选择。
+    if (!value && !isHolidayId(loadSettings().fixedHolidayTheme)) {
+      const now = new Date()
+      patch.fixedHolidayTheme = getHoliday(now, savedSchedules(now.getFullYear())) ?? DEFAULT_FIXED_THEME
+    }
+    persist(patch)
   }
-  return { alwaysDark, holidayEnabled, persistAlwaysDark, persistHoliday, syncAppearance }
+  return { appearance, persist, setAutomatic, syncAppearance }
 }
 
 export function CustomizePage() {
   const settings0 = loadSettings()
   const previewDestination = useMemo(() => <WidgetPreviewPage />, [])
 
-  const { alwaysDark, holidayEnabled, persistAlwaysDark, persistHoliday, syncAppearance } = useWidgetAppearanceSettings()
+  const { appearance, persist, setAutomatic, syncAppearance } = useWidgetAppearanceSettings(settings0)
+  const theme = holidayMode(appearance)
+  const themeHint = theme === null
+    ? "当前使用日常外观。开启后可按日期自动切换，也可以固定一套主题。"
+    : theme === "auto"
+      ? "假期开始前 3 天自动切换，持续到假期最后一天。关闭自动后可手动选主题。"
+      : `全年使用「${HOLIDAYS[theme].title}」，遇到其他节日也不会切换。`
 
   // ---------- 无胎压占位文案 ----------
   const [noTiresLine1, setNoTiresLine1] = useState(settings0.noTiresLine1 ?? "")
@@ -112,11 +125,21 @@ export function CustomizePage() {
   // ---------- 车辆图片 ----------
   const carCfg0 = customCarImageConfig(currentVin || undefined)
   const [carUrl, setCarUrl] = useState(carCfg0.url)
-  // 图片来源：和背景一样用下拉选「相册 / 网络链接」
-  const [carSource, setCarSource] = useState(carCfg0.url ? "url" : "library")
   const [carPreview, setCarPreview] = useState<UIImage | null>(() => loadCustomCarImage(currentVin || undefined))
+  const [carSource, setCarSource] = useState<CarSource>(() => savedCarSource(carPreview, carCfg0.url))
   const [carBusy, setCarBusy] = useState(false)
   const [carMessage, setCarMessage] = useState("")
+  // 首页调色盘和设置会复用各自的页面。重新进入时，按当前车辆重读已生效的图片。
+  const syncCarSource = () => {
+    if (carBusy) return
+    const vin = loadSnapshot().vin
+    const config = customCarImageConfig(vin)
+    const image = loadCustomCarImage(vin)
+    setCarPreview(image)
+    setCarUrl(config.url)
+    setCarSource(savedCarSource(image, config.url))
+    setCarMessage("")
+  }
   // 保存自定义车辆图配置（按 VIN 优先，演示模式写全局默认字段）
   const persistCarConfig = (patch: { url?: string; enabled?: boolean; updatedAt?: string }) => {
     const s = loadSettings()
@@ -147,8 +170,9 @@ export function CustomizePage() {
     setCarMessage("正在下载图片…")
     try {
       const image = await downloadCustomCarImage(url, currentVin || undefined)
-      setCarPreview(image)
       persistCarConfig({ url, enabled: true, updatedAt: new Date().toISOString() })
+      setCarPreview(image)
+      setCarSource("url")
       setCarMessage("已下载并保存到本机，组件与车况页将使用这张图")
       Widget.reloadAll()
     } catch (error) {
@@ -164,12 +188,18 @@ export function CustomizePage() {
       setCarBusy(false)
     }
   }
-  const restoreCarImage = () => {
-    removeCustomCarImage(currentVin || undefined)
-    setCarPreview(null)
-    persistCarConfig({ enabled: false, url: "" })
-    setCarMessage("已恢复官方车辆图")
-    Widget.reloadAll()
+  const changeCarSource = (value: string) => {
+    if (carBusy || (value !== "official" && value !== "library" && value !== "url")) return
+    setCarMessage("")
+    // 相册和网络图在保存成功后才启用。切回官方立即生效，不依赖自定义图文件是否还在。
+    if (value === "official") {
+      persistCarConfig({ enabled: false, url: "", updatedAt: new Date().toISOString() })
+      setCarPreview(null)
+      setCarUrl("")
+      setCarMessage("已切回官方车图。")
+      Widget.reloadAll()
+    }
+    setCarSource(value)
   }
   // 从系统相册选车辆图（和图库壁纸一样只读用户选中那张）
   const chooseCarFromLibrary = async () => {
@@ -179,9 +209,10 @@ export function CustomizePage() {
     try {
       const image = await pickCarImageFromLibrary(currentVin || undefined)
       if (!image) return
+      persistCarConfig({ url: "", enabled: true, updatedAt: new Date().toISOString() })
       setCarPreview(image)
       setCarUrl("")
-      persistCarConfig({ url: "", enabled: true, updatedAt: new Date().toISOString() })
+      setCarSource("library")
       setCarMessage("已从相册保存到本机，组件与车况页将使用这张图")
       Widget.reloadAll()
     } catch {
@@ -259,7 +290,7 @@ export function CustomizePage() {
   return (
     <List
       navigationTitle="自定义外观"
-      onAppear={syncAppearance}
+      onAppear={() => { syncAppearance(); syncCarSource() }}
       navigationBarTitleDisplayMode="inline"
       // 名称是即时输入的，离开页面时统一刷新一次组件
       onDisappear={() => Widget.reloadAll()}
@@ -286,10 +317,23 @@ export function CustomizePage() {
     >
       <Section
         header={<Text font="headline">组件外观</Text>}
-        footer={<Text font="caption">假期开始前 3 天自动换装，持续到假期最后一天。关闭后恢复日常外观。深色开关只影响组件和组件地图，App 地图随页面配色。</Text>}
+        footer={<Text font="caption">{themeHint}深色开关只影响组件和组件地图，App 地图随页面配色。</Text>}
       >
-        <Toggle title="自动使用节日主题" value={holidayEnabled} onChanged={persistHoliday} />
-        <Toggle title="浅色模式下也显示深色背景" value={alwaysDark} onChanged={persistAlwaysDark} />
+        <Toggle title="启用节假日主题" value={theme !== null}
+          onChanged={(value: boolean) => persist({ holidayThemesEnabled: value })} />
+        {theme !== null ? (
+          <Toggle title="自动启用主题" value={theme === "auto"} onChanged={setAutomatic} />
+        ) : null}
+        {theme !== null && theme !== "auto" ? (
+          <Picker title="选择主题" pickerStyle="menu" value={theme}
+            onChanged={(value: string) => { if (isHolidayId(value)) persist({ fixedHolidayTheme: value }) }}>
+            {HOLIDAY_IDS.map(id => (
+              <Text key={id} tag={id}>{HOLIDAYS[id].name} · {HOLIDAYS[id].title}</Text>
+            ))}
+          </Picker>
+        ) : null}
+        <Toggle title="浅色模式下也显示深色背景" value={appearance.alwaysDarkBackground === true}
+          onChanged={(value: boolean) => persist({ alwaysDarkBackground: value })} />
       </Section>
 
       <Section
@@ -309,17 +353,19 @@ export function CustomizePage() {
         header={<Text font="headline">车辆图片</Text>}
         footer={
           <Text font="caption">
-            选择图片来源：相册或网络链接（建议透明底或纯色底侧视图）。保存后组件和车况页直接读本地文件，离线可用。
+            选择「官方车图（默认）」即可恢复原图。相册或网络图片保存后生效，只用于当前车辆。
           </Text>
         }
       >
         <Picker
           value={carSource}
-          onChanged={(value: string) => setCarSource(value === "url" ? "url" : "library")}
+          onChanged={changeCarSource}
+          disabled={carBusy}
           pickerStyle="menu"
           title="图片来源"
           systemImage="photo.fill"
         >
+          <Text tag="official">官方车图（默认）</Text>
           <Text tag="library">相册</Text>
           <Text tag="url">网络链接</Text>
         </Picker>
@@ -329,8 +375,8 @@ export function CustomizePage() {
             <VStack alignment="leading" spacing={2}>
               <Text font="subheadline">当前使用自定义车辆图</Text>
               <Text font="caption" foregroundStyle="secondaryLabel">
-                {loadSettings().customCarImageUpdatedAt
-                  ? `已保存到本机 · ${formatSyncTime(loadSettings().customCarImageUpdatedAt)}`
+                {carCfg0.updatedAt
+                  ? `已保存到本机 · ${formatSyncTime(carCfg0.updatedAt)}`
                   : "已保存到本机"}
               </Text>
             </VStack>
@@ -358,14 +404,6 @@ export function CustomizePage() {
           />
         ) : null}
         {carMessage ? <Text font="caption" foregroundStyle="secondaryLabel">{carMessage}</Text> : null}
-        {hasCustomCarImage() ? (
-          <Button
-            title="恢复官方车辆图"
-            systemImage="arrow.uturn.backward"
-            action={restoreCarImage}
-            foregroundStyle="#FF453A"
-          />
-        ) : null}
       </Section>
 
       <Section

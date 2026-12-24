@@ -1,4 +1,5 @@
-import { getHoliday, type HolidayId, type Schedules } from "./holiday-calendar"
+import type { HolidayId } from "./holiday-calendar"
+import type { CompanionSettings } from "./domain"
 
 export const HOLIDAYS = {
   christmas: { name: "圣诞节", title: "松林初雪", greeting: "圣诞快乐", accent: "#ffdb92", base: "#062131", glow: "#358486", dayAccent: "#09644e", dayBase: "#f1faff", dayGlow: "#fff5da" },
@@ -14,11 +15,20 @@ export const HOLIDAYS = {
 export const HOLIDAY_IDS = Object.keys(HOLIDAYS) as HolidayId[]
 export type HolidayStyle = typeof HOLIDAYS[HolidayId]
 
-// 预览通过 Widget.preview 的参数传递，既不改桌面开关，也不覆盖用户壁纸。
-export function holidayForWidget(
-  enabled: boolean, preview: string | undefined, now: Date, schedules?: Schedules,
-): HolidayId | null {
+export const DEFAULT_FIXED_THEME: HolidayId = "christmas"
+
+export function isHolidayId(value: unknown): value is HolidayId {
+  return typeof value === "string" && HOLIDAY_IDS.includes(value as HolidayId)
+}
+
+// 预览中的「跟随当前设置」沿用桌面选择。仅按日期切换时才需要加载假期表。
+export function holidayMode(
+  settings: Pick<CompanionSettings, "holidayThemesEnabled" | "holidayThemesAutomatic" | "fixedHolidayTheme">,
+  preview?: string,
+): HolidayId | "auto" | null {
   if (preview === "normal") return null
-  if (preview && HOLIDAY_IDS.includes(preview as HolidayId)) return preview as HolidayId
-  return enabled ? getHoliday(now, schedules) : null
+  if (isHolidayId(preview)) return preview
+  if (settings.holidayThemesEnabled === false) return null
+  if (settings.holidayThemesAutomatic !== false) return "auto"
+  return isHolidayId(settings.fixedHolidayTheme) ? settings.fixedHolidayTheme : DEFAULT_FIXED_THEME
 }

@@ -5,6 +5,10 @@ import { loginWithSmsCode, refreshAccessToken, sendLoginSmsCode } from "./auth-s
 import { makeSession, loadSession, saveSession, type BMWSessionSecrets } from "./session-vault"
 import { applyEnergyOverride } from "./storage"
 import { loadCustomCarImage } from "./assets"
+import {
+  cachedOfficialImage, decodeOfficialImage, imageHTTPFailure, unavailable, type ImageCheck,
+} from "./official-image"
+export { carImageCachePath } from "./official-image"
 
 // 第三方登录辅助服务签发的短信挑战（ticket 由服务端签发，提交验证码时回传）
 export interface SmsChallenge {
@@ -769,7 +773,7 @@ export async function fetchFirstVehicleSnapshot(
   ])
   if (!stateResponse.state || typeof stateResponse.state !== "object") throw new Error("VEHICLE_STATE_INVALID")
   const snapshot = applyEnergyOverride(
-    normalizeVehicle(vehicle, stateResponse.state, driveTypeFromProfile(profile), isMildHybridProfile(profile)),
+    normalizeVehicle({ ...vehicle, brand: typeof vehicle.brand === "string" && vehicle.brand.trim() || brand }, stateResponse.state, driveTypeFromProfile(profile), isMildHybridProfile(profile)),
   )
   const consumption = await fetchConsumption(session, vin, brand)
   if (consumption) {
@@ -786,52 +790,97 @@ export async function fetchFirstVehicleSnapshot(
   return snapshot
 }
 
-// 官方车辆实拍图缓存路径（App Group，按 VIN 命名；组件与车况页共用，避免每次渲染重新下载）
-export function carImageCachePath(vin: string): string {
-  return `${FileManager.appGroupDocumentsDirectory}/car-image-${vin.toUpperCase()}.png`
-}
-
-// 同步读缓存的车辆实拍图（无网络请求，组件/车况页渲染时优先用）
+// 自定义图始终优先。主页和桌面组件使用同一份经过解码验证的官方缓存。
 export function loadCachedCarImage(snapshot: VehicleSnapshot): UIImage | null {
-  // 用户自定义车辆图优先（按 VIN 保存；未命中时回退到旧版脚本级图）
-  const custom = loadCustomCarImage(snapshot.vin)
-  if (custom) return custom
-  try {
-    if (!snapshot.vin) return null
-    return UIImage.fromFile(carImageCachePath(snapshot.vin))
-  } catch {
-    return null
-  }
+  return loadCustomCarImage(snapshot.vin) ?? cachedOfficialImage(snapshot.vin)
 }
 
-// 官方车辆图片：需要 VIN + 有效 token（Keychain）。拉取成功后写入本地缓存。
-// 用于车况页顶部卡片与桌面组件展示车辆实拍图。
-export async function fetchOfficialCarImage(snapshot: VehicleSnapshot): Promise<UIImage | null> {
+async function requestCarImage(snapshot: VehicleSnapshot, widget: boolean): Promise<ImageCheck> {
   try {
     const session = loadSession()
-    if (!session || !snapshot.vin) return null
+    if (!session) return unavailable("A01", "当前没有登录，请在本机检查连接状态")
+    if (!snapshot.vin) return unavailable("V01", "缺少车辆信息，请刷新车况")
     let usable = session
     if (Date.parse(session.accessTokenExpiresAt) <= Date.now() + 60_000) {
       usable = await renewSession(session)
       saveSession(usable)
     }
-    const url =
-      `${BMW_HOST}/eadrax-ics/v3/presentation/vehicles/${encodeURIComponent(snapshot.vin)}/images?carView=VehicleStatus`
-    const brand = snapshot.identity.brand?.toLowerCase() === "mini" ? "MINI" : "BMW"
-    const response = await fetch(url, {
-      method: "GET",
-      headers: { ...BMW_HEADERS, "x-user-agent": brandUserAgent(brand), authorization: `Bearer ${usable.accessToken}` },
-      timeout: 12,
-      handleRedirect: async request => (request.url.startsWith(BMW_HOST) ? request : null),
-      debugLabel: "official car image",
-    })
-    if (!response.ok) return null
-    const data = await response.data()
-    if (!data || data.size === 0) return null
-    try { FileManager.writeAsDataSync(carImageCachePath(snapshot.vin), data) } catch {}
-    return UIImage.fromData(data)
-  } catch (error) {
-    console.warn("official car image unavailable:", error instanceof Error ? error.message : String(error))
-    return null
+    const vin = snapshot.vin.toUpperCase()
+    const brand = snapshot.identity.brand?.trim().toLowerCase() === "mini" ? "MINI" : "BMW"
+    const deadline = Date.now() + (widget ? 5500 : 16000)
+    async function getImage(view: "v5" | "v3"): Promise<ImageCheck> {
+      // 仅请求当前车辆的外观图，保留本脚本直连宝马的主机和已有的登录流程。
+      const modern = view === "v5"
+      const url = modern
+        ? `${BMW_HOST}/eadrax-ics/v5/presentation/vehicles/images?carView=VehicleStatus&toCrop=true`
+        : `${BMW_HOST}/eadrax-ics/v3/presentation/vehicles/${encodeURIComponent(vin)}/images?carView=VehicleStatus`
+      // 首次就允许服务选择响应格式。两个版本都要通过图片解码和尺寸校验才能缓存。
+      const imageHeaders: Record<string, string> = { accept: "*/*" }
+      if (modern) {
+        imageHeaders["bmw-vin"] = vin
+        imageHeaders["bmw-app-vehicle-type"] = "connected"
+      }
+      const started = Date.now()
+      const timeout = Math.min((deadline - started) / 1000, widget ? (modern ? 3 : 2.4) : (modern ? 7 : 8))
+      if (timeout < 0.25) return unavailable("N04", "车图等待时间已用完")
+      let redirectStopped = false
+      let reading = false
+      try {
+        const response = await fetch(url, {
+          method: "GET",
+          headers: { ...BMW_HEADERS, ...imageHeaders, "x-user-agent": brandUserAgent(brand), authorization: `Bearer ${usable.accessToken}` },
+          timeout,
+          handleRedirect: async request => {
+            if (request.url.startsWith(BMW_HOST + "/")) return request
+            redirectStopped = true
+            return null
+          },
+          debugLabel: "official car image " + view,
+        })
+        if (redirectStopped) return unavailable("N03", "车图需要跨站跳转，已停止")
+        if (!response.ok) return imageHTTPFailure(response.status)
+        if (response.status === 204) return unavailable("HTTP 204", "服务没有返回车图")
+        if ((response.expectedContentLength ?? 0) > 12 * 1024 * 1024) {
+          return unavailable("I02", "文件超过 12 MB，未加载")
+        }
+        reading = true
+        const data = await response.data()
+        const result = decodeOfficialImage(vin, data, response.mimeType)
+        if (result.image) return result
+        return { ...result, message: result.message + " · HTTP " + Number(response.status) }
+      } catch {
+        if (redirectStopped) return unavailable("N03", "车图需要跨站跳转，已停止")
+        if (Date.now() - started >= timeout * 1000 - 150) return unavailable("N04", "车图等待过久，可能超时")
+        return reading ? unavailable("N02", "收到了响应，但未能读完图片") : unavailable("N01", "未取得车图响应，请检查网络后再试")
+      }
+    }
+    let result = await getImage("v5")
+    let summary = "v5 "
+    // 权限拒绝、限流、跨站跳转均不再请求。旧接口最多尝试一次。
+    if (["HTTP 204","HTTP 400","HTTP 404","HTTP 405","HTTP 406","HTTP 410","HTTP 415","HTTP 422","HTTP 501","I01","I02","I03","I04"].includes(result.code)) {
+      summary += result.code + " → v3 "
+      result = await getImage("v3")
+    }
+    return { ...result, message: summary + result.message }
+  } catch {
+    return unavailable("A02", "登录状态暂时不可用，请先刷新车况")
   }
+}
+
+// 同一进程内，相同车辆的并发刷新只下载一次。
+const loadingImages = new Map<string, Promise<ImageCheck>>()
+export async function checkOfficialCarImage(snapshot: VehicleSnapshot, widget = false): Promise<ImageCheck> {
+  if (snapshot.source !== "network" || !snapshot.vin || !/^[A-HJ-NPR-Z0-9]{17}$/i.test(snapshot.vin)) {
+    return unavailable("V01", "尚无有效的当前车辆信息，请先刷新车况")
+  }
+  const key = snapshot.vin.toUpperCase()
+  const active = loadingImages.get(key)
+  if (active) return active
+  const task = requestCarImage(snapshot, widget).finally(() => loadingImages.delete(key))
+  loadingImages.set(key, task)
+  return task
+}
+
+export async function fetchOfficialCarImage(snapshot: VehicleSnapshot, widget = false): Promise<UIImage | null> {
+  return (await checkOfficialCarImage(snapshot, widget)).image
 }

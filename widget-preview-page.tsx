@@ -1,7 +1,8 @@
 import { Button, HStack, List, Picker, Section, Spacer, Text, Widget, useState } from "scripting"
-import { HOLIDAYS, HOLIDAY_IDS } from "./holiday-themes"
+import { DEFAULT_FIXED_THEME, HOLIDAYS, HOLIDAY_IDS, holidayMode } from "./holiday-themes"
 import { builtIn, themePlan } from "./holiday-calendar"
 import { savedSchedules } from "./holiday-sync"
+import { loadSettings } from "./storage"
 
 function scheduleDate(day: number, year: number): string {
   const d = new Date(day * 86_400_000)
@@ -16,7 +17,7 @@ function HolidaySchedule() {
   const [saved, setSaved] = useState(() => savedSchedules(year))
   const source = builtIn[year] ? "已按放假通知安排" : saved[year] ? "已同步放假安排" : "暂定，待同步年度安排"
   return (
-    <Section header={<Text font="headline">主题显示日期</Text>}
+    <Section header={<Text font="headline">自动模式的显示日期</Text>}
       footer={<Text font="caption">日期含提前的 3 天。长假持续到最后一天，遇到中秋和国庆连休会分段显示。暂定日期只用于主题切换。</Text>}>
       <Picker title="年份" pickerStyle="menu" value={year}
         onChanged={(y: number) => { setYear(y); setSaved(savedSchedules(y)) }}
@@ -36,7 +37,11 @@ function HolidaySchedule() {
 }
 
 export function WidgetPreviewPage({ holiday = false }: { holiday?: boolean }) {
-  const [selection, setSelection] = useState(holiday ? "christmas" : "auto")
+  const [selection, setSelection] = useState<string>(() => {
+    if (!holiday) return "auto"
+    const current = holidayMode(loadSettings())
+    return current && current !== "auto" ? current : DEFAULT_FIXED_THEME
+  })
   const [tone, setTone] = useState("auto")
   const names: Record<string, string> = { auto: "跟随当前设置", normal: "日常外观" }
   for (const id of HOLIDAY_IDS) names[id] = HOLIDAYS[id].name
@@ -56,7 +61,7 @@ export function WidgetPreviewPage({ holiday = false }: { holiday?: boolean }) {
   }
   return (
     <List navigationTitle={holiday ? "节日主题预览" : "组件预览"} navigationBarTitleDisplayMode="inline">
-      <Section footer={<Text font="caption">默认沿用桌面配色和深色开关。可单独预览任一主题和配色，不会改变桌面设置。每格约为 10% 的油量或电量。</Text>}>
+      <Section footer={<Text font="caption">「跟随当前设置」会显示桌面正在使用的外观。预览不会改动桌面，想固定主题请到「自定义外观」关掉「自动启用主题」。每格约为 10% 的油量或电量。</Text>}>
         <Picker title="预览外观" pickerStyle="menu" value={selection} onChanged={setSelection}>
           <Text tag="auto">{names.auto}</Text>
           <Text tag="normal">{names.normal}</Text>
