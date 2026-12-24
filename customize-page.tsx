@@ -317,7 +317,7 @@ export function CustomizePage() {
     >
       <Section
         header={<Text font="headline">组件外观</Text>}
-        footer={<Text font="caption">{themeHint}深色开关只影响组件和组件地图，App 地图随页面配色。</Text>}
+        footer={<Text font="caption">{themeHint}深色开关只影响桌面组件及其地图。锁屏颜色跟随系统，App 地图跟随页面。</Text>}
       >
         <Toggle title="启用节假日主题" value={theme !== null}
           onChanged={(value: boolean) => persist({ holidayThemesEnabled: value })} />
@@ -338,7 +338,7 @@ export function CustomizePage() {
 
       <Section
         header={<Text font="headline">车辆名称</Text>}
-        footer={<Text font="caption">显示在车况页和所有小组件标题上（只改显示，不影响宝马账号里的车辆信息）。留空则显示官方名称；车牌可在下方开关控制是否显示。</Text>}
+        footer={<Text font="caption">名称用于车况页、桌面组件和锁屏矩形组件，留空显示官方名称。锁屏不显示车牌或地址。</Text>}
       >
         <TextField
           title="显示名称"
@@ -410,7 +410,7 @@ export function CustomizePage() {
         header={<Text font="headline">组件背景</Text>}
         footer={
           <Text font="caption">
-            可选相册图片或系统颜色。颜色背景支持两种颜色、上下渐变，文字颜色会根据深浅自动切换。锁屏矩形组件不受影响。
+            桌面组件可用相册图片或双色渐变背景，文字颜色随背景深浅调整。锁屏沿用手机壁纸。
           </Text>
         }
       >
@@ -530,14 +530,14 @@ export function CustomizePage() {
 
       <Section
         header={<Text font="headline">预览</Text>}
-        footer={<Text font="caption">按尺寸预览当前车况，可切换日常外观和各个节日主题。</Text>}
+        footer={<Text font="caption">可以试看不同尺寸的桌面组件和圆形、矩形、单行三种锁屏组件。</Text>}
       >
         <NavigationLink destination={previewDestination}>
           <HStack>
             <Image systemName="square.grid.2x2.fill" foregroundStyle="#AF52DE" />
             <Text>组件预览</Text>
             <Spacer />
-            <Text font="caption" foregroundStyle="secondaryLabel">锁屏 / 小 / 中 / 大</Text>
+            <Text font="caption" foregroundStyle="secondaryLabel">桌面 / 锁屏</Text>
           </HStack>
         </NavigationLink>
       </Section>

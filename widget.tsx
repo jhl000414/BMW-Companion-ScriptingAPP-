@@ -19,10 +19,11 @@ import { savedSchedules, syncSchedules } from "./holiday-sync"
 import { holidayMode, HOLIDAYS, isHolidayId } from "./holiday-themes"
 import { holidayWallpaper } from "./holiday-art"
 import { meterSVG } from "./holiday-meter"
-import { letteringSVG } from "./holiday-lettering"
+import { letteringPNG } from "./holiday-lettering"
 import { fetchOfficialCarImage, loadCachedCarImage } from "./bmw-client"
 import { loadCustomWallpaper } from "./assets"
 import { isLightGradient, resolveWallpaperKind, wallpaperGradient } from "./wallpaper"
+import { isLockScreenFamily, LockScreenWidget } from "./lock-screen"
 import { BrandLogo } from "./brand-logo"
 import { batteryPercentOf, consumptionDisplay, doorWindowStatus, formatSyncTime, fuelPercentOf, lockInfo, primaryEnergyPercent, displaySafety } from "./formatters"
 import { refreshConnectedSnapshot } from "./refresh"
@@ -58,6 +59,17 @@ function themedWallpaper(id: HolidayId, small: boolean): UIImage | DynamicImageS
   const dark = holidayWallpaper(id, small, false)
   // 任一张解码失败，使用同样支持深浅切换的渐变，避免文字与背景同色。
   return light && dark ? { light, dark } : null
+}
+
+// 透明 PNG 保留 A、O、D 的字腔。与壁纸同样交给系统切换深浅色，解码失败时使用原生文字。
+function themedLetters(id: HolidayId): UIImage | DynamicImageSource<UIImage> | null {
+  try {
+    const load = (light: boolean) => UIImage.fromBase64String(letteringPNG(id, light))
+    if (APPEARANCE !== "system") return load(APPEARANCE === "light")
+    const light = load(true)
+    const dark = load(false)
+    return light && dark ? { light, dark } : null
+  } catch { return null }
 }
 
 function widgetAccent() {
@@ -175,20 +187,6 @@ function syncTimeText(snapshot: VehicleSnapshot): string {
   return formatSyncTime(snapshot.fetchedAt)
 }
 
-function fuelLevelText(snapshot: VehicleSnapshot): string {
-  const e = snapshot.energy
-  // 按能源类型取对应百分比（油/电不相互兑底）
-  const pctValue = e.type === "electric" ? batteryPercentOf(snapshot)
-    : e.type === "fuel" ? fuelPercentOf(snapshot)
-    : primaryEnergyPercent(snapshot)
-  const percent = pctValue != null ? `${Math.round(pctValue)}%` : ""
-  const liters = e.remainingLiters != null ? `${Math.round(e.remainingLiters)}L` : ""
-  // 燃油车剩余油量统一显示百分比（宝马接口的升数不一定返回，百分比总能取到）
-  if (e.type === "fuel") return percent || liters || "—"
-  if (liters && percent) return `${liters}/${percent}`
-  return liters || percent || "—"
-}
-
 function consumptionText(snapshot: VehicleSnapshot): string {
   // 按设置选择类别：上次行程 / 本月平均（实际数据来自哪个周期就显示哪个，与主程序一致）
   const mode = loadSettings().fuelConsumptionMode ?? "lastTrip"
@@ -255,35 +253,6 @@ function TirePair({ label, tire }: { label: string; tire?: { pressureBar?: numbe
         {tire?.pressureBar != null ? tire.pressureBar.toFixed(1) : "—"}
       </Text>
     </HStack>
-  )
-}
-
-// ---------- 锁屏矩形 ----------
-
-function AccessoryRectangular({ snapshot }: { snapshot: VehicleSnapshot }) {
-  const info = lockInfo(snapshot)
-  return (
-    <VStack alignment="leading" spacing={3} widgetURL={deepLink("overview")} widgetAccentable>
-      <HStack spacing={5}>
-        <Text font="caption" fontWeight="semibold" lineLimit={1}>{snapshot.identity.displayName}</Text>
-        <Spacer minLength={0} />
-        <Image systemName="car.side.fill" font={12} foregroundStyle={widgetAccent()} />
-      </HStack>
-      <HStack spacing={6} alignment="firstTextBaseline">
-        <Text font="headline" fontWeight="bold">
-          {snapshot.energy.rangeKm != null ? `${snapshot.energy.rangeKm}㎞` : "—㎞"}
-        </Text>
-        <Text font="caption2" foregroundStyle={darkColor("secondaryLabel")}>{fuelLevelText(snapshot)}</Text>
-      </HStack>
-      <HStack spacing={4}>
-        <Image
-          systemName={info.driving ? "car.fill" : info.locked ? "lock.shield.fill" : "xmark.shield.fill"}
-          font={9}
-          foregroundStyle={(info.driving ? "#0A84FF" : info.locked ? "#30D158" : "#FF453A") as any}
-        />
-        <Text font="caption2" lineLimit={1}>{info.text} · {syncTimeText(snapshot)}</Text>
-      </HStack>
-    </VStack>
   )
 }
 
@@ -435,7 +404,7 @@ function StatusBoard({ snapshot, car, privacy, height, stretch = false }: {
   const settings = loadSettings()
   const safety = displaySafety(snapshot, settings.refreshIntervalMinutes ?? 30, WIDGET_REFRESH_FAILED)
   // 节日只决定字形，平日固定主题也保留两行普通字。
-  const lettering = HOLIDAY && SHOW_GREETING && safety.safe ? HOLIDAY : null
+  const lettering = HOLIDAY && SHOW_GREETING && safety.safe ? themedLetters(HOLIDAY) : null
   const compact = !!HOLIDAY && height != null && height < 135
   const tight = !!HOLIDAY && height != null && height < 149
   const expand = height != null || stretch
@@ -522,7 +491,7 @@ function StatusBoard({ snapshot, car, privacy, height, stretch = false }: {
               <Text font={24} fontWeight="bold" lineLimit={2} foregroundStyle="clear"
                 accessibilityLabel="ALL GOOD"
                 overlay={
-                  <SVG code={adaptive(letteringSVG(lettering, true), letteringSVG(lettering, false))}
+                  <Image image={lettering}
                     renderingMode="original" widgetAccentedRenderingMode="fullColor" resizable />
                 }
               >
@@ -748,15 +717,16 @@ async function main() {
     APPEARANCE = parameter.appearancePreview === "light" || parameter.appearancePreview === "dark"
       ? parameter.appearancePreview : widgetAppearance(settings)
 
-    // 系统透明/模拟透明/模糊背景与锁屏优先。节日只在渲染时覆盖外观，不改用户自定义素材。
+    // 锁屏仅读本地日历，使用原生单色图标，不读取桌面背景、车图或地图。
+    const lockScreen = isLockScreenFamily(family)
     const systemDrawnBackground = Widget.isTransparentBackground === true ||
       (Widget as any).isTransparentMode === true || (Widget as any).isBlurMode === true
     const themedSize = family === "systemSmall" || family === "systemMedium" || family === "systemLarge"
-    const allowTheme = themedSize && !systemDrawnBackground
+    const allowTheme = lockScreen || (themedSize && !systemDrawnBackground)
     const privacy = resolvePrivacy(parameter, settings)
     const mode = allowTheme ? holidayMode(settings, parameter.holidayPreview) : null
     const automatic = mode === "auto"
-    if (automatic && !privacy && !parameter.holidayPreview) await syncSchedules(new Date(), true)
+    if (!lockScreen && automatic && !privacy && !parameter.holidayPreview) await syncSchedules(new Date(), true)
     const now = new Date()
     // 节日样式预览展示完整效果。「跟随当前设置」与桌面相同，固定模式仅读本地日历。
     const fixed = mode && mode !== "auto" && !isHolidayId(parameter.holidayPreview) ? mode : null
@@ -764,7 +734,21 @@ async function main() {
     HOLIDAY = mode === "auto" ? getHoliday(now, schedules) : mode
     const greeting = fixed ? fixedGreeting(fixed, now, schedules) : null
     SHOW_GREETING = greeting?.visible ?? !!HOLIDAY
-    const wallpaperKind = systemDrawnBackground || family === "accessoryRectangular" || HOLIDAY
+    const intervalMinutes = settings.refreshIntervalMinutes ?? 30
+    const boundary = automatic ? nextHolidayChange(now, schedules) : greeting?.change
+    // 换装或祝福语变化时，向 WidgetKit 请求在当地午夜重排。车况仍遵守原刷新间隔。
+    const present = (view: Parameters<typeof Widget.present>[0]) => {
+      const next = Math.min(Date.now() + intervalMinutes * 60_000, boundary?.getTime() ?? Infinity)
+      Widget.present(view, { reloadPolicy: { policy: "after", date: new Date(next) } })
+    }
+    if (loadRuntimeMode() === "connected") snapshot = await refreshWidgetSnapshotIfStale(snapshot)
+    if (lockScreen) {
+      present(<LockScreenWidget family={family} url={deepLink("overview")} snapshot={snapshot}
+        privacy={privacy} holiday={SHOW_GREETING ? HOLIDAY : null}
+        interval={intervalMinutes} failed={WIDGET_REFRESH_FAILED} />)
+      return
+    }
+    const wallpaperKind = systemDrawnBackground || HOLIDAY
       ? "none"
       : resolveWallpaperKind(settings)
     const gradientLight = wallpaperKind === "color"
@@ -783,10 +767,6 @@ async function main() {
     if (wallpaper) setBackground("photo")
     else if (gradient) setBackground("color", gradientLight, gradient)
     else setBackground("card")
-    // 组件按设定间隔刷新一次：快照过旧时自动拉新数据（失败则沿用旧数据）
-    if (loadRuntimeMode() === "connected") {
-      snapshot = await refreshWidgetSnapshotIfStale(snapshot)
-    }
     // 小/中/大号都需要车辆图；优先用本地缓存（自定义图 > App Group 官方图），首次无缓存时再请求
     const needsCar = family === "systemSmall" || family === "systemMedium" || family === "systemLarge" || family === "systemExtraLarge"
     const large = family === "systemLarge" || family === "systemExtraLarge"
@@ -809,9 +789,6 @@ async function main() {
 
     let content
     switch (family) {
-      case "accessoryRectangular":
-        content = <AccessoryRectangular snapshot={snapshot} />
-        break
       case "systemSmall":
         content = <SmallWidget snapshot={snapshot} car={car} />
         break
@@ -856,20 +833,16 @@ async function main() {
       )
     }
 
-    // 系统级重排间隔跟随设置（默认 30 分钟），与「设置 → 刷新间隔」保持一致
-    const intervalMinutes = settings.refreshIntervalMinutes ?? 30
-    // 换装或祝福语变化时，向 WidgetKit 请求在当地午夜重排。车况刷新仍遵守原间隔。
-    const boundary = automatic ? nextHolidayChange(now, schedules) : greeting?.change
-    const nextRefresh = Math.min(Date.now() + intervalMinutes * 60_000, boundary?.getTime() ?? Infinity)
-    Widget.present(content, {
-      reloadPolicy: { policy: "after", date: new Date(nextRefresh) },
-    })
+    present(content)
   } catch (error) {
     // 组件渲染失败兑底：展示最小占位，避免组件直接空白/无法添加
     console.warn("widget render failed:", error instanceof Error ? error.message : String(error))
     try {
+      const family = Widget.family
       Widget.present(
-        <VStack
+        isLockScreenFamily(family)
+          ? <LockScreenWidget family={family} url={deepLink("overview")} />
+          : <VStack
           alignment="center"
           spacing={6}
           padding={12}

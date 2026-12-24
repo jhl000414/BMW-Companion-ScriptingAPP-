@@ -1,4 +1,4 @@
-import { Button, HStack, List, Picker, Section, Spacer, Text, VStack, Widget, useState } from "scripting"
+import { Button, HStack, List, Picker, Section, Spacer, Text, VStack, Widget, type WidgetFamily, useState } from "scripting"
 import { DEFAULT_FIXED_THEME, HOLIDAYS, HOLIDAY_IDS, holidayLabel, holidayMode } from "./holiday-themes"
 import { builtIn, themePlan } from "./holiday-calendar"
 import { savedSchedules } from "./holiday-sync"
@@ -51,23 +51,21 @@ export function WidgetPreviewPage({ holiday = false }: { holiday?: boolean }) {
   const [tone, setTone] = useState("auto")
   const names: Record<string, string> = { auto: "跟随当前设置", normal: "日常外观" }
   for (const id of HOLIDAY_IDS) names[id] = holidayLabel(id)
-  const preview = async (family: "accessoryRectangular" | "systemSmall" | "systemMedium" | "systemLarge") => {
-    if (family === "accessoryRectangular") {
-      await Widget.preview({ family })
-      return
-    }
+  const preview = async (family: WidgetFamily) => {
+    // 锁屏只预览节日图标，实际配色交给系统。
+    const desktopTone = !family.startsWith("accessory") && (tone === "light" || tone === "dark") ? tone : undefined
     const options: Record<string, string> = {}
     for (const key of Object.keys(names)) {
       options[names[key]] = JSON.stringify({
         holidayPreview: key,
-        appearancePreview: tone === "light" || tone === "dark" ? tone : undefined,
+        appearancePreview: desktopTone,
       })
     }
     await Widget.preview({ family, parameters: { options, default: names[selection] } })
   }
   return (
     <List navigationTitle={holiday ? "节日主题预览" : "组件预览"} navigationBarTitleDisplayMode="inline">
-      <Section footer={<Text font="caption">「跟随当前设置」显示今天的桌面效果。单独选节日可预览含祝福语的样式，不影响桌面。每格约为 10% 的油量或电量。</Text>}>
+      <Section footer={<Text font="caption">选「跟随当前设置」查看今天的效果，也可以指定节日试看。预览配色仅用于桌面，预览不会更改设置。</Text>}>
         <Picker title="预览外观" pickerStyle="menu" value={selection} onChanged={setSelection}>
           <Text tag="auto">{names.auto}</Text>
           <Text tag="normal">{names.normal}</Text>
@@ -81,16 +79,19 @@ export function WidgetPreviewPage({ holiday = false }: { holiday?: boolean }) {
           <Text tag="dark">深色</Text>
         </Picker>
       </Section>
-      <Section header={<Text font="headline">桌面组件</Text>}>
+      <Section header={<Text font="headline">桌面组件</Text>}
+        footer={<Text font="caption">节日图案每格约代表 10% 的油量或电量。</Text>}>
         <Button title="小号" systemImage="square" action={() => void preview("systemSmall")} />
         <Button title="中号" systemImage="rectangle" action={() => void preview("systemMedium")} />
         <Button title="大号" systemImage="square.fill" action={() => void preview("systemLarge")} />
       </Section>
-      {!holiday ? (
-        <Section>
-          <Button title="锁屏矩形" systemImage="rectangle.inset.filled" action={() => void preview("accessoryRectangular")} />
-        </Section>
-      ) : <HolidaySchedule />}
+      <Section header={<Text font="headline">锁屏组件</Text>}
+        footer={<Text font="caption">单行在时间上方，圆形和矩形在下方。颜色随系统变化，有车况提醒时优先显示提醒。</Text>}>
+        <Button title="锁屏圆形" systemImage="circle" action={() => void preview("accessoryCircular")} />
+        <Button title="锁屏矩形" systemImage="rectangle.inset.filled" action={() => void preview("accessoryRectangular")} />
+        <Button title="锁屏单行" systemImage="text.alignleft" action={() => void preview("accessoryInline")} />
+      </Section>
+      {holiday ? <HolidaySchedule /> : null}
     </List>
   )
 }

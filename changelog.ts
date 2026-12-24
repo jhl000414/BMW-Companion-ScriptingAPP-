@@ -1,5 +1,5 @@
 // 版本号与更新日志（用于「更新展示」sheet 与设置页版本号）
-export const CURRENT_VERSION = "0.6.13"
+export const CURRENT_VERSION = "0.6.14"
 
 export interface VersionNote {
   version: string
@@ -10,6 +10,16 @@ export interface VersionNote {
 // 按新→旧排列，最多保留近 5 条（slice 兜底，超出自动截断；发版时也建议删除最旧条目）。
 // 新增版本时在顶部加一条，并把 CURRENT_VERSION 同步更新。
 export const CHANGELOG: VersionNote[] = [
+  {
+    version: "0.6.14",
+    title: "优化锁屏组件",
+    notes: [
+      "时间上方的单行组件显示锁车状态和续航。下方可放圆形油电量表，或用矩形查看车名、续航、油电量和门窗状态。",
+      "锁屏会随节日显示小图标。车辆未锁、车窗未关或胎压异常时，优先提示车况。",
+      "点首页调色盘，进入「组件预览」就能查看三种锁屏样式。",
+      "修复部分设备上节日 ALL GOOD 字母中间被填满的问题。",
+    ],
+  },
   {
     version: "0.6.13",
     title: "优化使用体验",

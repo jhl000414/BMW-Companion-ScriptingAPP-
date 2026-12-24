@@ -181,6 +181,21 @@ export function safetySummary(snapshot: VehicleSnapshot, now = Date.now()): { sa
   return issue ? { safe: false, text: issue } : { safe: true, text: "车辆安全" }
 }
 
+// 桌面和锁屏使用同一个有效期。车端上报时间、接口返回时间和本地缓存时间都要有效。
+export function displayFreshness(
+  snapshot: VehicleSnapshot, refreshMinutes: number, now = Date.now(),
+): "fresh" | "stale" | "pending" {
+  const freshness = getFreshness(snapshot, now)
+  if (snapshot.source === "unavailable" || (freshness !== "fresh" && freshness !== "stale")) return "pending"
+  const fetched = Date.parse(snapshot.fetchedAt)
+  const cached = Date.parse(snapshot.cachedAt)
+  const observed = snapshot.vehicleObservedAt == null ? fetched : Date.parse(snapshot.vehicleObservedAt)
+  if (![fetched, cached, observed].every(t => Number.isFinite(t) && t <= now)) return "pending"
+  if (!(now - Math.min(fetched, cached) < refreshMinutes * 60_000)) return "pending"
+  if (freshness === "stale" && snapshot.source !== "network") return "pending"
+  return freshness
+}
+
 // 停车后服务器可以多次返回同一份车辆上报。只在本轮同步有效时沿用未过期的上报，
 // 超出新鲜期的字样需要同时展示车辆上报时间，不能把拉取时间当成上报时间。
 export function displaySafety(
@@ -189,14 +204,8 @@ export function displaySafety(
   const pending = { safe: false, text: "数据待更新" }
   if (refreshFailed) return { safe: false, text: "刷新失败" }
   if (snapshot.driving) return { safe: false, text: "行驶中" }
-  const freshness = getFreshness(snapshot, now)
-  if (snapshot.source === "unavailable" || (freshness !== "fresh" && freshness !== "stale")) return pending
-  const fetched = Date.parse(snapshot.fetchedAt)
-  const cached = Date.parse(snapshot.cachedAt)
-  const observed = snapshot.vehicleObservedAt == null ? fetched : Date.parse(snapshot.vehicleObservedAt)
-  if (![fetched, cached, observed].every(t => Number.isFinite(t) && t <= now)) return pending
-  if (!(now - Math.min(fetched, cached) < refreshMinutes * 60_000)) return pending
-  if (freshness === "stale" && snapshot.source !== "network") return pending
+  const freshness = displayFreshness(snapshot, refreshMinutes, now)
+  if (freshness === "pending") return pending
   const issue = vehicleIssue(snapshot, "display")
   if (issue) return { safe: false, text: issue }
   if (freshness === "stale") {
