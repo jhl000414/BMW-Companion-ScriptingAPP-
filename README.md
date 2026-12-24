@@ -2,6 +2,13 @@
 
 BMW/MINI 车况小组件（Scripting App）。
 
+## 安装
+
+- 在 Scripting App 中一键导入：[Import](https://scripting.fun/import_scripts?urls=%5B%22https%3A%2F%2Fgithub.com%2Fzy5120%2FBMW-Companion-ScriptingAPP-%22%5D)
+- 或使用链接：`scripting://import_scripts?urls=%5B%22https%3A%2F%2Fgithub.com%2Fzy5120%2FBMW-Companion-ScriptingAPP-%22%5D`
+- 已安装用户：脚本设置 → 远程资源填 `https://github.com/zy5120/BMW-Companion-ScriptingAPP-` 可自动检查更新
+
+
 作者：@厦门硬骨头
 仅限个人学习使用，请勿用于商业用途。
 
