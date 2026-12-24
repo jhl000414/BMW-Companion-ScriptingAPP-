@@ -53,11 +53,11 @@ import {
   freshnessColor,
   freshnessLabel,
   fuelPercentOf,
-  isTwoDoorModel,
+  doorWindowDetails,
   knownStateLabel,
   lockInfo,
   primaryEnergyPercent,
-  safetySummary,
+  displaySafety,
   tireSummaryText,
 } from "./formatters"
 import {
@@ -425,13 +425,10 @@ function StatusDetailsPage({ showClose = false }: { showClose?: boolean }) {
   const [snapshot, setSnapshot] = useState(() => loadSnapshot())
   const [refreshing, setRefreshing] = useState(false)
   const [refreshFailure, setRefreshFailure] = useState<{ text: string; needsLogin: boolean } | null>(null)
-  const safety = safetySummary(snapshot)
-  // 后排逐位置判断：仅明确两门车型或后排全部未知时才不展示后排；一侧未知一侧异常也要如实展示
-  const doorStates = snapshot.access.doorStates
-  const windowStates = snapshot.access.windowStates
-  const twoDoor = isTwoDoorModel(snapshot.identity.model)
-  const rearDoorVisible = Boolean(doorStates && !twoDoor && (doorStates.leftRear !== "unknown" || doorStates.rightRear !== "unknown"))
-  const rearWindowVisible = Boolean(windowStates && !twoDoor && (windowStates.leftRear !== "unknown" || windowStates.rightRear !== "unknown"))
+  const safety = displaySafety(snapshot, loadSettings().refreshIntervalMinutes ?? 30, !!refreshFailure)
+  const { doors, windows } = doorWindowDetails(snapshot)
+  const { parts: doorStates, showRear: rearDoorVisible } = doors
+  const { parts: windowStates, showRear: rearWindowVisible } = windows
   // 下拉刷新：从宝马服务重新拉取该车快照（失败沿用当前数据，并把原因告知用户）
   const refreshStatus = async () => {
     if (refreshing) return
@@ -509,6 +506,9 @@ function StatusDetailsPage({ showClose = false }: { showClose?: boolean }) {
         ) : (
           <Text font="caption" foregroundStyle="secondaryLabel">该车辆未提供车门状态数据。</Text>
         )}
+        {doors.parts && doors.summaryOnlyOpen ? (
+          <Text font="caption" foregroundStyle="#FF9F0A">车辆上报有车门未关闭，具体位置未确认。</Text>
+        ) : null}
       </Section>
       <Section header={<Text font="headline">车窗</Text>}>
         {windowStates ? (
@@ -529,6 +529,9 @@ function StatusDetailsPage({ showClose = false }: { showClose?: boolean }) {
         ) : (
           <Text font="caption" foregroundStyle="secondaryLabel">该车辆未提供车窗状态数据。</Text>
         )}
+        {windows.parts && windows.summaryOnlyOpen ? (
+          <Text font="caption" foregroundStyle="#FF9F0A">车辆上报有车窗未关闭，具体位置未确认。</Text>
+        ) : null}
       </Section>
       <Section header={<Text font="headline">天窗与开闭件</Text>}>
         {snapshot.access.roof !== "unknown" ? <AccessRow icon="rectangle.split.3x1" label="天窗" state={snapshot.access.roof} /> : null}
@@ -923,7 +926,8 @@ function DashboardPage() {
   const [refreshResult, setRefreshResult] = useState<"success" | "failure" | null>(null)
   const [refreshFailure, setRefreshFailure] = useState<{ text: string; needsLogin: boolean } | null>(null)
   const freshness = getFreshness(snapshot)
-  const safety = safetySummary(snapshot)
+  const accessDetails = doorWindowDetails(snapshot)
+  const safety = displaySafety(snapshot, loadSettings().refreshIntervalMinutes ?? 30, !!refreshFailure)
   const brand = vehicleBrand(snapshot)
   const detailsDestination = useMemo(() => <StatusDetailsPage />, [])
   const connectionDestination = useMemo(() => <ConnectionPage />, [])
@@ -1111,7 +1115,7 @@ function DashboardPage() {
               <VStack alignment="leading" spacing={2}>
                 <Text font="headline">车辆状态</Text>
                 <Text font="caption" foregroundStyle="secondaryLabel" lineLimit={1} minScaleFactor={0.7}>
-                  {knownStateLabel(snapshot.access.doors, "车门")} · {knownStateLabel(snapshot.access.windows, "车窗")}
+                  {knownStateLabel(accessDetails.doors.state, "车门")} · {knownStateLabel(accessDetails.windows.state, "车窗")}
                 </Text>
               </VStack>
               <Spacer />

@@ -43,7 +43,7 @@ import { WallpaperCropSheet } from "./wallpaper-crop-sheet"
 import type { CompanionSettings, WallpaperKind } from "./domain"
 import { getHoliday } from "./holiday-calendar"
 import { savedSchedules } from "./holiday-sync"
-import { DEFAULT_FIXED_THEME, HOLIDAYS, HOLIDAY_IDS, holidayMode, isHolidayId } from "./holiday-themes"
+import { DEFAULT_FIXED_THEME, HOLIDAYS, HOLIDAY_IDS, holidayLabel, holidayMode, isHolidayId } from "./holiday-themes"
 
 const ACCENT = "#166DFF"
 
@@ -85,8 +85,8 @@ export function CustomizePage() {
   const themeHint = theme === null
     ? "当前使用日常外观。开启后可按日期自动切换，也可以固定一套主题。"
     : theme === "auto"
-      ? "假期开始前 3 天自动切换，持续到假期最后一天。关闭自动后可手动选主题。"
-      : `全年使用「${HOLIDAYS[theme].title}」，遇到其他节日也不会切换。`
+      ? `假期前 3 天开始换装，平安夜、圣诞节、除夕和初一分别换新画面。关闭自动后，可从 ${HOLIDAY_IDS.length} 款中任选一款。`
+      : `全年使用「${HOLIDAYS[theme].title}」，仅在${theme === "firstday" ? "初一至春节假期结束" : HOLIDAYS[theme].name + "期间"}显示祝福语。`
 
   // ---------- 无胎压占位文案 ----------
   const [noTiresLine1, setNoTiresLine1] = useState(settings0.noTiresLine1 ?? "")
@@ -328,7 +328,7 @@ export function CustomizePage() {
           <Picker title="选择主题" pickerStyle="menu" value={theme}
             onChanged={(value: string) => { if (isHolidayId(value)) persist({ fixedHolidayTheme: value }) }}>
             {HOLIDAY_IDS.map(id => (
-              <Text key={id} tag={id}>{HOLIDAYS[id].name} · {HOLIDAYS[id].title}</Text>
+              <Text key={id} tag={id}>{holidayLabel(id)}</Text>
             ))}
           </Picker>
         ) : null}

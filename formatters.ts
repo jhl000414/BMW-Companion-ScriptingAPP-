@@ -81,89 +81,129 @@ export function knownStateLabel(value: KnownState, subject: string): string {
   return `${subject}状态未知`
 }
 
-// 仅明确的两门/敞篷车型才忽略后排状态（后排永远为 unknown），避免四门车数据缺失被当成两门车
-const TWO_DOOR_MODEL_PATTERN = /(^|[^0-9])(2|4|8)\s*(系|系列|series|er)(?![0-9])|z4|i8|coupe|cabrio|convertible|roadster/i
-
+// 只使用官方车型信息，不从用户昵称、上锁状态或后排缺失反推车型。
+// “4 系”和“Cooper”等名称本身不能区分两侧门与四侧门。
 export function isTwoDoorModel(model?: string): boolean {
-  return Boolean(model && TWO_DOOR_MODEL_PATTERN.test(model))
+  const name = model?.trim().replace(/[‐‑–—_]/g, "-") ?? ""
+  if (!name || /countryman|clubman|aceman|gran\s*[- ]?(?:coup[eé]|tourer)|active\s*tourer|四门|五门|[45]\s*[- ]?(?:door|门)|\b(?:X[246]|iX[246])\b/i.test(name)) return false
+  return /\b(?:Z[1348]|i8|M2|M4|J01|F56|F57|F66|F67|R56|R57)\b|\b(?:2|3|two|three)\s*[- ]?doors?\b|(?:两|双|二|三|2|3)门|cabrio|convertible|roadster|\bcoup[eé](?:\b|$)|敞篷/i.test(name) ||
+    /^(?:mini\s*)?(?:electric\s*)?cooper\s*(?:se|e)(?:\s+electric)?$/i.test(name)
 }
 
-// 车门/车窗关键提醒（车况页安全卡小字与中号/大号组件状态胶囊共用同一逻辑，不判断锁车）
-// 逐位置判断：关闭 / 打开 / 未知分别统计，未知不再当作已关闭
-export function doorWindowStatus(snapshot: VehicleSnapshot): { safe: boolean; text: string } {
+function twoSideDoors(identity: VehicleSnapshot["identity"]): boolean {
+  // 部分车型的 3/5 门计数包含尾门。
+  const count = identity.doorCount
+  if (count === 2 || count === 3) return true
+  if (count === 4 || count === 5) return false
+  const code = identity.bodyCode?.toUpperCase()
+  if (code && /^(?:J01|F56|F57|F66|F67|R56|R57|G29|G42|G87|G22|G23|G82|G83)$/.test(code)) return true
+  if (code && /^(?:F55|F65|F54|F60|U25|J05|F44|F74|G26|G16)$/.test(code)) return false
+  return isTwoDoorModel(identity.model)
+}
+
+type SideStates = VehicleSnapshot["access"]["doorStates"]
+const reported = (state?: KnownState) => state === "closed" || state === "open"
+
+// 分别处理门和窗。有可靠分项时优先使用分项，明确的“开”始终优先。
+// 接口只给汇总时采用该组的汇总；绝不把没收到另一组状态当成已关闭。
+function accessGroup(parts: SideStates, combined: KnownState, twoDoor: boolean, label: "车门" | "车窗") {
+  const hasRear = reported(parts?.leftRear) || reported(parts?.rightRear)
+  const hasDetail = hasRear || reported(parts?.leftFront) || reported(parts?.rightFront)
+  const showRear = hasDetail && (!twoDoor || hasRear)
+  const opened: string[] = []
+  let missing = false
+  if (parts && hasDetail) {
+    const check = (state: KnownState, side: string) => {
+      if (state === "open") opened.push(side + label)
+      else if (state !== "closed") missing = true
+    }
+    check(parts.leftFront, "左前")
+    check(parts.rightFront, "右前")
+    if (showRear) {
+      check(parts.leftRear, "左后")
+      check(parts.rightRear, "右后")
+    }
+  }
+  const summaryOnlyOpen = !opened.length && combined === "open"
+  const state: KnownState = opened.length || summaryOnlyOpen ? "open"
+    : hasDetail ? (missing ? "unknown" : "closed")
+    : combined === "closed" ? "closed" : "unknown"
+  const message = opened.length > 1 ? "多个" + label + "未关闭"
+    : opened.length ? opened[0] + "未关闭" : summaryOnlyOpen ? "有" + label + "未关闭" : null
+  return { parts: hasDetail ? parts : undefined, showRear, state, message, summaryOnlyOpen }
+}
+
+// 详情、首页、桌面组件和快捷指令共用相同的门窗范围。
+export function doorWindowDetails(snapshot: VehicleSnapshot) {
   const a = snapshot.access
-  const doors = a.doorStates
-  const windows = a.windowStates
-  const twoDoor = isTwoDoorModel(snapshot.identity.model)
-  const doorOpen: string[] = []
-  const windowOpen: string[] = []
-  const unknown: string[] = []
-
-  if (doors) {
-    const entries: Array<[KnownState, string, boolean]> = [
-      [doors.leftFront, "左前车门", false],
-      [doors.rightFront, "右前车门", false],
-      [doors.leftRear, "左后车门", true],
-      [doors.rightRear, "右后车门", true],
-    ]
-    for (const [state, label, rear] of entries) {
-      if (rear && twoDoor) continue
-      if (state === "open") doorOpen.push(label)
-      else if (state !== "closed") unknown.push(label)
-    }
+  const twoDoor = twoSideDoors(snapshot.identity)
+  return {
+    doors: accessGroup(a.doorStates, a.doors, twoDoor, "车门"),
+    windows: accessGroup(a.windowStates, a.windows, twoDoor, "车窗"),
   }
-  if (windows) {
-    const entries: Array<[KnownState, string, boolean]> = [
-      [windows.leftFront, "左前车窗", false],
-      [windows.rightFront, "右前车窗", false],
-      [windows.leftRear, "左后车窗", true],
-      [windows.rightRear, "右后车窗", true],
-    ]
-    for (const [state, label, rear] of entries) {
-      if (rear && twoDoor) continue
-      if (state === "open") windowOpen.push(label)
-      else if (state !== "closed") unknown.push(label)
-    }
-  }
+}
 
-  // 没有任何细化状态时回退合并状态
-  if (!doors && !windows) {
-    if (a.doors === "open" || a.windows === "open") return { safe: false, text: "有门窗未关闭" }
-    if (a.doors === "closed" && a.windows === "closed") return { safe: true, text: "门窗均已关闭" }
-    return { safe: false, text: "门窗状态未知" }
+export function doorWindowStatus(snapshot: VehicleSnapshot): { safe: boolean; text: string } {
+  const { doors, windows } = doorWindowDetails(snapshot)
+  const messages = [doors.message, windows.message].filter(Boolean)
+  if (messages.length) return { safe: false, text: messages.join(" · ") }
+  if (doors.state === "unknown" || windows.state === "unknown") {
+    const none = !doors.parts && !windows.parts && doors.state === "unknown" && windows.state === "unknown"
+    return { safe: false, text: none ? "门窗状态未知" : "部分门窗状态未知" }
   }
-
-  const messages: string[] = []
-  if (doorOpen.length === 1) messages.push(`${doorOpen[0]}未关闭`)
-  else if (doorOpen.length > 1) messages.push("多个车门未关闭")
-  if (windowOpen.length === 1) messages.push(`${windowOpen[0]}未关闭`)
-  else if (windowOpen.length > 1) messages.push("多个车窗未关闭")
-  if (messages.length > 0) return { safe: false, text: messages.join(" · ") }
-  if (unknown.length > 0) return { safe: false, text: "部分门窗状态未知" }
   return { safe: true, text: "门窗均已关闭" }
 }
 
-// 统一安全判断：首页、桌面组件（ALL GOOD）、锁屏组件、快捷指令共用
-// 锁车、四门四窗、天窗/引擎盖/后备箱、胎压、告警、数据新鲜度，任一未知/异常/过期都不算安全
-export function safetySummary(snapshot: VehicleSnapshot, now = Date.now()): { safe: boolean; text: string } {
-  if (getFreshness(snapshot, now) !== "fresh") {
-    // 数据不是最新：不显示“已过期”，用中性提示（安全判断仍为 false，不显示 ALL GOOD）
-    return { safe: false, text: "数据待更新" }
-  }
+// 详情、快捷指令和桌面使用同一套锁车、开闭件与告警检查。
+// 显示时不把缺少胎压读数和纯信息通知当成告警。明确的胎压告警仍优先。
+function vehicleIssue(snapshot: VehicleSnapshot, scope: "safety" | "display"): string | undefined {
   const access = snapshot.access
-  if (access.lock === "unknown") return { safe: false, text: "锁车状态未知" }
-  if (access.lock !== "locked") return { safe: false, text: "车辆未锁" }
+  if (access.lock === "unknown") return "锁车状态未知"
+  if (access.lock !== "locked") return "车辆未锁"
   const dw = doorWindowStatus(snapshot)
-  if (!dw.safe) return { safe: false, text: dw.text }
-  if (access.roof === "open") return { safe: false, text: "天窗未关闭" }
-  if (access.hood === "open") return { safe: false, text: "引擎盖未关闭" }
-  if (access.trunk === "open") return { safe: false, text: "后备箱未关闭" }
+  if (!dw.safe) return dw.text
+  if (access.roof === "open") return "天窗未关闭"
+  if (access.hood === "open") return "引擎盖未关闭"
+  if (access.trunk === "open") return "后备箱未关闭"
   if (snapshot.tires) {
     const list = [snapshot.tires.frontLeft, snapshot.tires.frontRight, snapshot.tires.rearLeft, snapshot.tires.rearRight]
-    if (list.some(t => t?.status === "warning")) return { safe: false, text: "轮胎气压异常" }
-    if (list.some(t => !t || t.status !== "normal")) return { safe: false, text: "胎压状态未知" }
+    if (list.some(t => t?.status === "warning")) return "轮胎气压异常"
+    if (scope === "safety" && list.some(t => t?.status !== "normal")) return "胎压状态未知"
   }
-  if (snapshot.checks.length > 0) return { safe: false, text: snapshot.checks[0].title || "车辆有告警" }
+  const check = snapshot.checks.find(c => scope === "safety" || c.severity !== "info")
+  if (check) return check.title || "车辆有告警"
+}
+
+// 快捷指令的安全结论仍要求最新且完整的数据。
+export function safetySummary(snapshot: VehicleSnapshot, now = Date.now()): { safe: boolean; text: string } {
+  if (getFreshness(snapshot, now) !== "fresh") return { safe: false, text: "数据待更新" }
+  const issue = vehicleIssue(snapshot, "safety")
+  return issue ? { safe: false, text: issue } : { safe: true, text: "车辆安全" }
+}
+
+// 停车后服务器可以多次返回同一份车辆上报。只在本轮同步有效时沿用未过期的上报，
+// 超出新鲜期的字样需要同时展示车辆上报时间，不能把拉取时间当成上报时间。
+export function displaySafety(
+  snapshot: VehicleSnapshot, refreshMinutes: number, refreshFailed: boolean, now = Date.now(),
+): { safe: boolean; text: string; reportTime?: string } {
+  const pending = { safe: false, text: "数据待更新" }
+  if (refreshFailed) return { safe: false, text: "刷新失败" }
+  if (snapshot.driving) return { safe: false, text: "行驶中" }
+  const freshness = getFreshness(snapshot, now)
+  if (snapshot.source === "unavailable" || (freshness !== "fresh" && freshness !== "stale")) return pending
+  const fetched = Date.parse(snapshot.fetchedAt)
+  const cached = Date.parse(snapshot.cachedAt)
+  const observed = snapshot.vehicleObservedAt == null ? fetched : Date.parse(snapshot.vehicleObservedAt)
+  if (![fetched, cached, observed].every(t => Number.isFinite(t) && t <= now)) return pending
+  if (!(now - Math.min(fetched, cached) < refreshMinutes * 60_000)) return pending
+  if (freshness === "stale" && snapshot.source !== "network") return pending
+  const issue = vehicleIssue(snapshot, "display")
+  if (issue) return { safe: false, text: issue }
+  if (freshness === "stale") {
+    const stamp = formatSyncTime(snapshot.vehicleObservedAt ?? snapshot.fetchedAt, new Date(now)).replace(/更新$/, "")
+    const verb = snapshot.vehicleObservedAt ? "上报" : "同步"
+    return { safe: true, text: `${stamp} ${verb}时无告警`, reportTime: stamp + verb }
+  }
   return { safe: true, text: "车辆安全" }
 }
 

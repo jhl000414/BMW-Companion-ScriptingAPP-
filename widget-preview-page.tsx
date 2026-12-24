@@ -1,5 +1,5 @@
-import { Button, HStack, List, Picker, Section, Spacer, Text, Widget, useState } from "scripting"
-import { DEFAULT_FIXED_THEME, HOLIDAYS, HOLIDAY_IDS, holidayMode } from "./holiday-themes"
+import { Button, HStack, List, Picker, Section, Spacer, Text, VStack, Widget, useState } from "scripting"
+import { DEFAULT_FIXED_THEME, HOLIDAYS, HOLIDAY_IDS, holidayLabel, holidayMode } from "./holiday-themes"
 import { builtIn, themePlan } from "./holiday-calendar"
 import { savedSchedules } from "./holiday-sync"
 import { loadSettings } from "./storage"
@@ -18,7 +18,7 @@ function HolidaySchedule() {
   const source = builtIn[year] ? "已按放假通知安排" : saved[year] ? "已同步放假安排" : "暂定，待同步年度安排"
   return (
     <Section header={<Text font="headline">自动模式的显示日期</Text>}
-      footer={<Text font="caption">日期含提前的 3 天。长假持续到最后一天，遇到中秋和国庆连休会分段显示。暂定日期只用于主题切换。</Text>}>
+      footer={<Text font="caption">这里的日期包含节前 3 天。圣诞和春节会分段换装，遇到节日重叠，以表里显示的主题为准。暂定日期只用于主题切换。</Text>}>
       <Picker title="年份" pickerStyle="menu" value={year}
         onChanged={(y: number) => { setYear(y); setSaved(savedSchedules(y)) }}
         onAppear={() => setSaved(savedSchedules(year))}>
@@ -27,9 +27,15 @@ function HolidaySchedule() {
       <Text font="caption" foregroundStyle="secondaryLabel">{source}</Text>
       {themePlan(year, saved).map(run => (
         <HStack key={String(run.start)}>
-          <Text>{HOLIDAYS[run.id].name}</Text>
-          <Spacer />
-          <Text font="subheadline" foregroundStyle="secondaryLabel">{scheduleDate(run.start, year)} – {scheduleDate(run.end, year)}</Text>
+          <VStack alignment="leading" spacing={2}>
+            <Text>{HOLIDAYS[run.id].name}</Text>
+            <Text font="caption" foregroundStyle="secondaryLabel">{HOLIDAYS[run.id].title}</Text>
+          </VStack>
+          <Spacer minLength={4} />
+          <Text font="subheadline" foregroundStyle="secondaryLabel" lineLimit={1} minScaleFactor={0.72}>
+            {run.start === run.end ? scheduleDate(run.start, year)
+              : `${scheduleDate(run.start, year)} – ${scheduleDate(run.end, year)}`}
+          </Text>
         </HStack>
       ))}
     </Section>
@@ -44,7 +50,7 @@ export function WidgetPreviewPage({ holiday = false }: { holiday?: boolean }) {
   })
   const [tone, setTone] = useState("auto")
   const names: Record<string, string> = { auto: "跟随当前设置", normal: "日常外观" }
-  for (const id of HOLIDAY_IDS) names[id] = HOLIDAYS[id].name
+  for (const id of HOLIDAY_IDS) names[id] = holidayLabel(id)
   const preview = async (family: "accessoryRectangular" | "systemSmall" | "systemMedium" | "systemLarge") => {
     if (family === "accessoryRectangular") {
       await Widget.preview({ family })
@@ -61,12 +67,12 @@ export function WidgetPreviewPage({ holiday = false }: { holiday?: boolean }) {
   }
   return (
     <List navigationTitle={holiday ? "节日主题预览" : "组件预览"} navigationBarTitleDisplayMode="inline">
-      <Section footer={<Text font="caption">「跟随当前设置」会显示桌面正在使用的外观。预览不会改动桌面，想固定主题请到「自定义外观」关掉「自动启用主题」。每格约为 10% 的油量或电量。</Text>}>
+      <Section footer={<Text font="caption">「跟随当前设置」显示今天的桌面效果。单独选节日可预览含祝福语的样式，不影响桌面。每格约为 10% 的油量或电量。</Text>}>
         <Picker title="预览外观" pickerStyle="menu" value={selection} onChanged={setSelection}>
           <Text tag="auto">{names.auto}</Text>
           <Text tag="normal">{names.normal}</Text>
           {HOLIDAY_IDS.map(id => (
-            <Text key={id} tag={id}>{HOLIDAYS[id].name} · {HOLIDAYS[id].title}</Text>
+            <Text key={id} tag={id}>{holidayLabel(id)}</Text>
           ))}
         </Picker>
         <Picker title="预览配色" pickerStyle="menu" value={tone} onChanged={setTone}>

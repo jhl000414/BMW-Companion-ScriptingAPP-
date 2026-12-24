@@ -371,11 +371,39 @@ export function chargingState(electric: Record<string, any>): ChargingState {
   return "unknown"
 }
 
+// 仅取已有档案和车辆列表中的明确车身字段，不从用户昵称或缺失的后门信号猜门数。
+function bodyMetadata(vehicle: RawVehicle, profile?: Record<string, unknown> | null) {
+  let doorCount: VehicleSnapshot["identity"]["doorCount"]
+  let bodyCode: string | undefined
+  for (const source of [profile, vehicle, vehicle.properties]) {
+    if (!source) continue
+    for (const value of [source.numberOfDoors, source.doorCount]) {
+      const count = typeof value === "string" && /^[2-5]$/.test(value.trim()) ? Number(value) : value
+      // 来源冲突时保留后排检查，不能因另一来源写了两门而忽略四门车后排。
+      if (count === 2 || count === 3 || count === 4 || count === 5) {
+        if (!doorCount || (doorCount < 4 && count >= 4)) doorCount = count
+      }
+    }
+    for (const value of [source.bodyCode, source.developmentCode, source.seriesCode]) {
+      if (!bodyCode && typeof value === "string" && /^[A-Z][0-9]{2}$/i.test(value.trim())) {
+        bodyCode = value.trim().toUpperCase()
+      }
+    }
+  }
+  return { doorCount, bodyCode }
+}
+
+function hasSideDetails(group: Record<string, unknown>): boolean {
+  return ["leftFront", "leftRear", "rightFront", "rightRear"].some(key =>
+    Object.prototype.hasOwnProperty.call(group, key))
+}
+
 function normalizeVehicle(
   vehicle: RawVehicle,
   state: Record<string, any>,
   profileType: "fuel" | "electric" | "hybrid" | "unknown",
   mildHybrid = false,
+  profile?: Record<string, unknown> | null,
 ): VehicleSnapshot {
   const vin = typeof vehicle.vin === "string" ? vehicle.vin : ""
   if (!/^[A-HJ-NPR-Z0-9]{17}$/i.test(vin)) throw new Error("VEHICLE_VIN_INVALID")
@@ -454,6 +482,7 @@ function normalizeVehicle(
       displayName: [vehicle.brand, vehicle.model].filter(value => typeof value === "string").join(" ") || "BMW",
       brand: typeof vehicle.brand === "string" ? vehicle.brand : "BMW",
       model: typeof vehicle.model === "string" ? vehicle.model : undefined,
+      ...bodyMetadata(vehicle, profile),
       plateMasked: typeof vehicle.licensePlate === "string" && vehicle.licensePlate.length > 2
         ? `${vehicle.licensePlate.slice(0, 1)}***${vehicle.licensePlate.slice(-1)}` : undefined,
       plate: typeof vehicle.licensePlate === "string" ? vehicle.licensePlate : undefined,
@@ -476,18 +505,18 @@ function normalizeVehicle(
       roof: knownState(roof.roofState),
       hood: knownState(doors.hood),
       trunk: knownState(doors.trunk),
-      doorStates: {
+      doorStates: hasSideDetails(doors) ? {
         leftFront: knownState(doors.leftFront),
         leftRear: knownState(doors.leftRear),
         rightFront: knownState(doors.rightFront),
         rightRear: knownState(doors.rightRear),
-      },
-      windowStates: {
+      } : undefined,
+      windowStates: hasSideDetails(windows) ? {
         leftFront: knownState(windows.leftFront),
         leftRear: knownState(windows.leftRear),
         rightFront: knownState(windows.rightFront),
         rightRear: knownState(windows.rightRear),
-      },
+      } : undefined,
     },
     tires,
     charging: electric ? {
@@ -773,7 +802,7 @@ export async function fetchFirstVehicleSnapshot(
   ])
   if (!stateResponse.state || typeof stateResponse.state !== "object") throw new Error("VEHICLE_STATE_INVALID")
   const snapshot = applyEnergyOverride(
-    normalizeVehicle({ ...vehicle, brand: typeof vehicle.brand === "string" && vehicle.brand.trim() || brand }, stateResponse.state, driveTypeFromProfile(profile), isMildHybridProfile(profile)),
+    normalizeVehicle({ ...vehicle, brand: typeof vehicle.brand === "string" && vehicle.brand.trim() || brand }, stateResponse.state, driveTypeFromProfile(profile), isMildHybridProfile(profile), profile),
   )
   const consumption = await fetchConsumption(session, vin, brand)
   if (consumption) {

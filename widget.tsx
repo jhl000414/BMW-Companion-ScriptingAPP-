@@ -14,16 +14,17 @@ import {
   ZStack,
 } from "scripting"
 import type { VehicleSnapshot, WidgetAppearance } from "./domain"
-import { getHoliday, nextHolidayChange, type HolidayId } from "./holiday-calendar"
+import { fixedGreeting, getHoliday, nextHolidayChange, type HolidayId } from "./holiday-calendar"
 import { savedSchedules, syncSchedules } from "./holiday-sync"
-import { holidayMode, HOLIDAYS } from "./holiday-themes"
+import { holidayMode, HOLIDAYS, isHolidayId } from "./holiday-themes"
 import { holidayWallpaper } from "./holiday-art"
 import { meterSVG } from "./holiday-meter"
+import { letteringSVG } from "./holiday-lettering"
 import { fetchOfficialCarImage, loadCachedCarImage } from "./bmw-client"
 import { loadCustomWallpaper } from "./assets"
 import { isLightGradient, resolveWallpaperKind, wallpaperGradient } from "./wallpaper"
 import { BrandLogo } from "./brand-logo"
-import { batteryPercentOf, consumptionDisplay, doorWindowStatus, formatSyncTime, fuelPercentOf, lockInfo, primaryEnergyPercent, safetySummary } from "./formatters"
+import { batteryPercentOf, consumptionDisplay, doorWindowStatus, formatSyncTime, fuelPercentOf, lockInfo, primaryEnergyPercent, displaySafety } from "./formatters"
 import { refreshConnectedSnapshot } from "./refresh"
 import { loadAdaptiveWidgetMap, WidgetMapView, type WidgetMap } from "./map-snapshot"
 import {
@@ -41,6 +42,7 @@ const SUB_BG = "tertiarySystemBackground"
 
 // 与壁纸状态使用同一渲染周期，每次运行根据设备当地日期和预览参数重算。
 let HOLIDAY: HolidayId | null = null
+let SHOW_GREETING = false
 
 // 系统模式把两套资源交给 Scripting，在同一条时间线内随实际显示环境切换。
 // 原来的强制深色开关和手动预览都使用固定值，不受环境二次覆盖。
@@ -375,7 +377,7 @@ function SmallWidget({ snapshot, car }: { snapshot: VehicleSnapshot; car: UIImag
       <Spacer minLength={0} />
       <CarView car={car} />
       <HStack spacing={3}>
-        {HOLIDAY ? <HolidayGreeting id={HOLIDAY} /> : null}
+        {HOLIDAY && SHOW_GREETING ? <HolidayGreeting id={HOLIDAY} /> : null}
         <Spacer minLength={0} />
         <Text font={9} lineLimit={1} minScaleFactor={0.68} foregroundStyle={darkColor("secondaryLabel")}>{syncTimeText(snapshot)}</Text>
       </HStack>
@@ -430,9 +432,10 @@ function StatusBoard({ snapshot, car, privacy, height, stretch = false }: {
   stretch?: boolean
 }) {
   const dw = doorWindowStatus(snapshot)
-  // 统一安全判断（锁车/门窗/天窗/愼盖/后备箱/胎压/告警/数据新鲜度）+ 刷新失败时不得显示 ALL GOOD
-  const isAllGood = !HOLIDAY && !WIDGET_REFRESH_FAILED && safetySummary(snapshot).safe
   const settings = loadSettings()
+  const safety = displaySafety(snapshot, settings.refreshIntervalMinutes ?? 30, WIDGET_REFRESH_FAILED)
+  // 节日只决定字形，平日固定主题也保留两行普通字。
+  const lettering = HOLIDAY && SHOW_GREETING && safety.safe ? HOLIDAY : null
   const compact = !!HOLIDAY && height != null && height < 135
   const tight = !!HOLIDAY && height != null && height < 149
   const expand = height != null || stretch
@@ -449,7 +452,7 @@ function StatusBoard({ snapshot, car, privacy, height, stretch = false }: {
         <Text font={HOLIDAY ? (compact ? 17 : 19) : "title3"} fontWeight="bold" lineLimit={1} minScaleFactor={0.6}>
           {snapshot.identity.displayName}
         </Text>
-        {HOLIDAY ? <HolidayGreeting id={HOLIDAY} /> : null}
+        {HOLIDAY && SHOW_GREETING ? <HolidayGreeting id={HOLIDAY} /> : null}
         <Spacer minLength={0} />
         {settings.showPlate !== false && (snapshot.identity.plate || snapshot.identity.plateMasked) ? (
           <Text font={8} foregroundStyle={darkColor("secondaryLabel")} lineLimit={1} minScaleFactor={0.6}
@@ -505,15 +508,28 @@ function StatusBoard({ snapshot, car, privacy, height, stretch = false }: {
           {/* 第六行：刷新时间 + 锁车状态 */}
           <HStack spacing={3} frame={{ maxWidth: Infinity, alignment: "leading" }}>
             <Image systemName="clock.fill" font={9} foregroundStyle={darkColor("secondaryLabel")} />
-            <Text font={9} lineLimit={1} minScaleFactor={0.7} foregroundStyle={darkColor("secondaryLabel")}>{syncTimeText(snapshot)}</Text>
+            <Text font={9} lineLimit={1} minScaleFactor={0.7} foregroundStyle={darkColor("secondaryLabel")}>{safety.reportTime ?? syncTimeText(snapshot)}</Text>
             <Spacer minLength={0} />
             <LockBadge snapshot={snapshot} />
           </HStack>
         </VStack>
 
-        {/* 右列：ALL GOOD 水印（右上，不压车图）+ 车辆图 + 状态胶囊 */}
+        {/* 右列：节日艺术字与日常水印共用一处。它们都在车图后方，不挤占底部提示。 */}
         <ZStack frame={{ maxWidth: Infinity, ...h }} padding={{ leading: 5 }}>
-          {isAllGood ? (
+          {lettering ? (
+            <VStack alignment="leading" spacing={0} frame={{ maxWidth: Infinity, maxHeight: Infinity, alignment: "topLeading" }}>
+              {/* 沿用原生两行文字的实际排版尺寸。只覆盖字形，外层才撑满右列。 */}
+              <Text font={24} fontWeight="bold" lineLimit={2} foregroundStyle="clear"
+                accessibilityLabel="ALL GOOD"
+                overlay={
+                  <SVG code={adaptive(letteringSVG(lettering, true), letteringSVG(lettering, false))}
+                    renderingMode="original" widgetAccentedRenderingMode="fullColor" resizable />
+                }
+              >
+                {"ALL\nGOOD"}
+              </Text>
+            </VStack>
+          ) : safety.safe ? (
             <Text
               font={24}
               fontWeight="bold"
@@ -724,6 +740,7 @@ async function refreshWidgetSnapshotIfStale(snapshot: VehicleSnapshot): Promise<
 
 async function main() {
   try {
+    WIDGET_REFRESH_FAILED = false
     let snapshot = loadWidgetSnapshot()
     const settings = loadSettings()
     const family = Widget.family
@@ -741,8 +758,12 @@ async function main() {
     const automatic = mode === "auto"
     if (automatic && !privacy && !parameter.holidayPreview) await syncSchedules(new Date(), true)
     const now = new Date()
-    const schedules = automatic ? savedSchedules(now.getFullYear()) : undefined
+    // 节日样式预览展示完整效果。「跟随当前设置」与桌面相同，固定模式仅读本地日历。
+    const fixed = mode && mode !== "auto" && !isHolidayId(parameter.holidayPreview) ? mode : null
+    const schedules = automatic || fixed ? savedSchedules(now.getFullYear()) : undefined
     HOLIDAY = mode === "auto" ? getHoliday(now, schedules) : mode
+    const greeting = fixed ? fixedGreeting(fixed, now, schedules) : null
+    SHOW_GREETING = greeting?.visible ?? !!HOLIDAY
     const wallpaperKind = systemDrawnBackground || family === "accessoryRectangular" || HOLIDAY
       ? "none"
       : resolveWallpaperKind(settings)
@@ -837,8 +858,8 @@ async function main() {
 
     // 系统级重排间隔跟随设置（默认 30 分钟），与「设置 → 刷新间隔」保持一致
     const intervalMinutes = settings.refreshIntervalMinutes ?? 30
-    // 主题启停日向 WidgetKit 请求在当地午夜重排，车况的网络刷新仍遵守原间隔。
-    const boundary = automatic ? nextHolidayChange(now, schedules) : null
+    // 换装或祝福语变化时，向 WidgetKit 请求在当地午夜重排。车况刷新仍遵守原间隔。
+    const boundary = automatic ? nextHolidayChange(now, schedules) : greeting?.change
     const nextRefresh = Math.min(Date.now() + intervalMinutes * 60_000, boundary?.getTime() ?? Infinity)
     Widget.present(content, {
       reloadPolicy: { policy: "after", date: new Date(nextRefresh) },

@@ -30,6 +30,9 @@ export interface VehicleSnapshot {
     displayName: string
     brand?: string
     model?: string
+    // 原始车身资料。部分车型把尾门也计入门数，未上报时不填。
+    doorCount?: 2 | 3 | 4 | 5
+    bodyCode?: string
     plateMasked?: string
     plate?: string
   }
