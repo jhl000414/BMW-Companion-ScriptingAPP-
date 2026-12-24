@@ -46,17 +46,34 @@ import type { WallpaperKind } from "./domain"
 
 const ACCENT = "#166DFF"
 
-export function CustomizePage() {
-  const settings0 = loadSettings()
-  const previewDestination = useMemo(() => <WidgetPreviewPage />, [])
-
-  // ---------- 组件外观 ----------
-  const [alwaysDark, setAlwaysDark] = useState(settings0.alwaysDarkBackground ?? false)
+// 设置和首页调色盘各有一个入口。返回页面时重读共享设置，避免两个开关显示不同步。
+function useWidgetAppearanceSettings() {
+  const initial = loadSettings()
+  const [alwaysDark, setAlwaysDark] = useState(initial.alwaysDarkBackground === true)
+  const [holidayEnabled, setHolidayEnabled] = useState(initial.holidayThemesEnabled !== false)
+  const syncAppearance = () => {
+    const saved = loadSettings()
+    setAlwaysDark(saved.alwaysDarkBackground === true)
+    setHolidayEnabled(saved.holidayThemesEnabled !== false)
+  }
   const persistAlwaysDark = (value: boolean) => {
     setAlwaysDark(value)
     saveSettings({ ...loadSettings(), alwaysDarkBackground: value })
     Widget.reloadAll()
   }
+  const persistHoliday = (value: boolean) => {
+    setHolidayEnabled(value)
+    saveSettings({ ...loadSettings(), holidayThemesEnabled: value })
+    Widget.reloadAll()
+  }
+  return { alwaysDark, holidayEnabled, persistAlwaysDark, persistHoliday, syncAppearance }
+}
+
+export function CustomizePage() {
+  const settings0 = loadSettings()
+  const previewDestination = useMemo(() => <WidgetPreviewPage />, [])
+
+  const { alwaysDark, holidayEnabled, persistAlwaysDark, persistHoliday, syncAppearance } = useWidgetAppearanceSettings()
 
   // ---------- 无胎压占位文案 ----------
   const [noTiresLine1, setNoTiresLine1] = useState(settings0.noTiresLine1 ?? "")
@@ -242,6 +259,7 @@ export function CustomizePage() {
   return (
     <List
       navigationTitle="自定义外观"
+      onAppear={syncAppearance}
       navigationBarTitleDisplayMode="inline"
       // 名称是即时输入的，离开页面时统一刷新一次组件
       onDisappear={() => Widget.reloadAll()}
@@ -266,6 +284,14 @@ export function CustomizePage() {
         ),
       } : undefined}
     >
+      <Section
+        header={<Text font="headline">组件外观</Text>}
+        footer={<Text font="caption">假期开始前 3 天自动换装，持续到假期最后一天。关闭后恢复日常外观。深色开关只影响组件和组件地图，App 地图随页面配色。</Text>}
+      >
+        <Toggle title="自动使用节日主题" value={holidayEnabled} onChanged={persistHoliday} />
+        <Toggle title="浅色模式下也显示深色背景" value={alwaysDark} onChanged={persistAlwaysDark} />
+      </Section>
+
       <Section
         header={<Text font="headline">车辆名称</Text>}
         footer={<Text font="caption">显示在车况页和所有小组件标题上（只改显示，不影响宝马账号里的车辆信息）。留空则显示官方名称；车牌可在下方开关控制是否显示。</Text>}
@@ -457,13 +483,6 @@ export function CustomizePage() {
       ) : null}
 
       <Section
-        header={<Text font="headline">组件外观</Text>}
-        footer={<Text font="caption">开启后，即使手机处于浅色模式，桌面组件也始终显示深色背景（文字颜色会同步调整，保证可读）。使用图片背景或颜色背景时以壁纸为准。</Text>}
-      >
-        <Toggle title="浅色模式下也显示深色背景" value={alwaysDark} onChanged={persistAlwaysDark} />
-      </Section>
-
-      <Section
         header={<Text font="headline">无胎压数据时显示</Text>}
         footer={<Text font="caption">部分车辆（如无胎压传感器的车型）不会返回四轮胎压数据，组件会空出两行。在此填入自定义文案，分别显示在组件胎压区域的两行占位处；留空则不显示占位。</Text>}
       >
@@ -473,7 +492,7 @@ export function CustomizePage() {
 
       <Section
         header={<Text font="headline">预览</Text>}
-        footer={<Text font="caption">按尺寸预览组件实际效果，会套用上面的名称、车图、背景设置。预览使用本地演示快照。</Text>}
+        footer={<Text font="caption">按尺寸预览当前车况，可切换日常外观和各个节日主题。</Text>}
       >
         <NavigationLink destination={previewDestination}>
           <HStack>

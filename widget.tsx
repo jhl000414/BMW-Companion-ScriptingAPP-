@@ -1,41 +1,87 @@
 import {
+  type Color,
+  type DynamicImageSource,
   GeometryReader,
   HStack,
   Image,
   Rectangle,
   Script,
   Spacer,
+  SVG,
   Text,
   VStack,
   Widget,
   ZStack,
 } from "scripting"
-import type { VehicleSnapshot } from "./domain"
+import type { VehicleSnapshot, WidgetAppearance } from "./domain"
+import { nextHolidayChange, type HolidayId } from "./holiday-calendar"
+import { savedSchedules, syncSchedules } from "./holiday-sync"
+import { holidayForWidget, HOLIDAYS } from "./holiday-themes"
+import { holidayWallpaper } from "./holiday-art"
+import { meterSVG } from "./holiday-meter"
 import { fetchOfficialCarImage, loadCachedCarImage } from "./bmw-client"
 import { loadCustomWallpaper } from "./assets"
 import { isLightGradient, resolveWallpaperKind, wallpaperGradient } from "./wallpaper"
 import { BrandLogo } from "./brand-logo"
 import { batteryPercentOf, consumptionDisplay, doorWindowStatus, formatSyncTime, fuelPercentOf, lockInfo, primaryEnergyPercent, safetySummary } from "./formatters"
 import { refreshConnectedSnapshot } from "./refresh"
+import { loadAdaptiveWidgetMap, WidgetMapView, type WidgetMap } from "./map-snapshot"
 import {
   loadRuntimeMode,
   loadSettings,
   loadWidgetSnapshot,
   parseWidgetParameter,
   resolvePrivacy,
-  scriptKeyNamespace,
+  widgetAppearance,
 } from "./storage"
 
 const ACCENT = "#166DFF"
 const CARD_BG = { light: "#F6F8FC", dark: "#111827" } as any
 const SUB_BG = "tertiarySystemBackground"
 
-// 强制深色背景：WidgetKit 里 preferredColorScheme 不生效（小组件只能跟随系统深浅色），
-// 因此手动把背景色与系统自适应文字色替换为深色值。
-let FORCE_DARK = false
+// 与壁纸状态使用同一渲染周期，每次运行根据设备当地日期和预览参数重算。
+let HOLIDAY: HolidayId | null = null
 
-function setForceDark(value: boolean): void {
-  FORCE_DARK = value
+// 系统模式把两套资源交给 Scripting，在同一条时间线内随实际显示环境切换。
+// 原来的强制深色开关和手动预览都使用固定值，不受环境二次覆盖。
+let APPEARANCE: WidgetAppearance = "system"
+
+function adaptive<T>(light: T, dark: T): T | DynamicImageSource<T> {
+  return APPEARANCE === "system" ? { light, dark } : APPEARANCE === "dark" ? dark : light
+}
+
+function themedWallpaper(id: HolidayId, small: boolean): UIImage | DynamicImageSource<UIImage> | null {
+  if (APPEARANCE !== "system") return holidayWallpaper(id, small, APPEARANCE === "light")
+  const light = holidayWallpaper(id, small, true)
+  const dark = holidayWallpaper(id, small, false)
+  // 任一张解码失败，使用同样支持深浅切换的渐变，避免文字与背景同色。
+  return light && dark ? { light, dark } : null
+}
+
+function widgetAccent() {
+  return HOLIDAY ? adaptive<Color>(HOLIDAYS[HOLIDAY].dayAccent, HOLIDAYS[HOLIDAY].accent) : ACCENT
+}
+
+function stateColors() {
+  return HOLIDAY ? {
+    driving: adaptive<Color>("#035CA4", "#65C9FF"),
+    locked: adaptive<Color>("#006642", "#61EEA8"),
+    unknown: adaptive<Color>("#526277", "#C5CAD2"),
+    unlocked: adaptive<Color>("#B22431", "#FF776C"),
+  } : { driving: "#0A84FF", locked: "#30D158", unknown: "#8E8E93", unlocked: "#FF453A" }
+}
+
+function warningColor() {
+  return HOLIDAY ? adaptive<Color>("#99460C", "#FF9F0A") : "#FF9F0A"
+}
+
+function pillBackground() {
+  return adaptive<Color>("rgba(255,255,255,0.89)", "rgba(4,19,38,0.68)")
+}
+
+function lockTint(info: ReturnType<typeof lockInfo>) {
+  const colors = stateColors()
+  return info.driving ? colors.driving : info.unknown ? colors.unknown : info.locked ? colors.locked : colors.unlocked
 }
 
 // 背景模式：card 普通卡片 / photo 图片壁纸 / color 双色渐变
@@ -52,10 +98,9 @@ function setBackground(mode: "card" | "photo" | "color", light = false, gradient
 }
 
 // 当前组件是否处于深色背景上（决定 MINI 字标是否反白）
-function onDarkSurface(): boolean {
-  if (BG_MODE === "photo") return true
-  if (BG_MODE === "color") return !BG_LIGHT
-  return FORCE_DARK || Device.colorScheme === "dark"
+function onDarkSurface(): boolean | "system" {
+  if (!HOLIDAY && BG_MODE !== "card") return !BG_LIGHT
+  return APPEARANCE === "system" ? "system" : APPEARANCE === "dark"
 }
 
 // 深色背景（图片壁纸 / 深色渐变）下的文字颜色
@@ -83,9 +128,19 @@ function darkText(name: string): any {
 }
 
 function darkColor(name: string): any {
+  if (HOLIDAY) {
+    switch (name) {
+      case "label": return adaptive("#112339", "#FFFFFF")
+      case "secondaryLabel": return adaptive("#405368", "rgba(255,255,255,0.78)")
+      case "tertiaryLabel": return adaptive("#526277", "rgba(255,255,255,0.65)")
+      case "secondarySystemBackground":
+      case "tertiarySystemBackground": return adaptive("#E3ECF5", "#192738")
+    }
+  }
   if (BG_MODE === "photo") return whiteText(name)
   if (BG_MODE === "color") return BG_LIGHT ? darkText(name) : whiteText(name)
-  if (!FORCE_DARK) return name
+  if (APPEARANCE === "system") return name
+  if (APPEARANCE === "light") return darkText(name)
   switch (name) {
     case "label": return "#FFFFFF"
     case "secondaryLabel": return "rgba(235,235,245,0.6)"
@@ -101,7 +156,7 @@ function widgetContainerBackground(): any {
   if (BG_MODE === "photo") return undefined
   // 颜色壁纸：直接用上下渐变作为容器背景
   if (BG_MODE === "color") return BG_GRADIENT
-  return FORCE_DARK ? { light: "#111827", dark: "#111827" } : CARD_BG
+  return adaptive(CARD_BG.light, CARD_BG.dark)
 }
 
 function deepLink(route: "overview" | "status" | "location"): string {
@@ -166,8 +221,8 @@ function energyIcon(snapshot: VehicleSnapshot): string {
 }
 
 function tirePairColor(status?: string): any {
-  if (status === "warning") return "#FF9F0A"
-  if (status === "unknown") return "#8E8E93"
+  if (status === "warning") return warningColor()
+  if (status === "unknown") return stateColors().unknown
   return darkColor("label")
 }
 
@@ -183,7 +238,7 @@ function CarView({ car, maxHeight = 108 }: { car: UIImage | null; maxHeight?: nu
       {car ? (
         <Image image={car} resizable scaleToFit frame={{ maxWidth: Infinity, maxHeight }} />
       ) : (
-        <Image systemName="car.side.fill" font={46} foregroundStyle={ACCENT} />
+        <Image systemName="car.side.fill" font={46} foregroundStyle={widgetAccent()} />
       )}
     </ZStack>
   )
@@ -210,7 +265,7 @@ function AccessoryRectangular({ snapshot }: { snapshot: VehicleSnapshot }) {
       <HStack spacing={5}>
         <Text font="caption" fontWeight="semibold" lineLimit={1}>{snapshot.identity.displayName}</Text>
         <Spacer minLength={0} />
-        <Image systemName="car.side.fill" font={12} foregroundStyle={ACCENT} />
+        <Image systemName="car.side.fill" font={12} foregroundStyle={widgetAccent()} />
       </HStack>
       <HStack spacing={6} alignment="firstTextBaseline">
         <Text font="headline" fontWeight="bold">
@@ -230,12 +285,54 @@ function AccessoryRectangular({ snapshot }: { snapshot: VehicleSnapshot }) {
   )
 }
 
+function HolidayGreeting({ id }: { id: HolidayId }) {
+  const style = HOLIDAYS[id]
+  return (
+    <HStack spacing={3} foregroundStyle={widgetAccent()}>
+      <Image systemName="sparkles" font={9} />
+      <Text font={9} fontWeight="medium" lineLimit={1} minScaleFactor={0.8}>{style.greeting}</Text>
+    </HStack>
+  )
+}
+
+// 燃油车、电车与混动车的图案始终和旁边显示的数字采用同一个数据源。
+function HolidayEnergy({ id, snapshot, small = false, compact = false }: {
+  id: HolidayId; snapshot: VehicleSnapshot; small?: boolean; compact?: boolean
+}) {
+  const pct = primaryEnergyPercent(snapshot)
+  const energy = pct == null ? undefined : Math.round(pct)
+  const night = meterSVG(id, energy)
+  const code = night ? adaptive(meterSVG(id, energy, true), night) : ""
+  const width = small ? 103 : 138
+  const range = snapshot.energy.rangeKm
+  const fontSize = small || compact ? 14 : 16
+  const icon = snapshot.energy.type !== "fuel" && batteryPercentOf(snapshot) != null
+    ? "bolt.fill" : energyIcon(snapshot)
+  return (
+    <VStack alignment="leading" spacing={0} frame={{ width, alignment: "leading" }}>
+      <HStack spacing={3} frame={{ width }}>
+        <HStack alignment="firstTextBaseline" spacing={2}>
+          <Text font={fontSize} fontWeight="bold" lineLimit={1} minScaleFactor={0.7}>{range ?? "—"}</Text>
+          <Text font={10}>km</Text>
+        </HStack>
+        <Spacer minLength={0} />
+        <Image systemName={icon} font={10} foregroundStyle={widgetAccent()} />
+        <Text font={small || compact ? 12 : 14} fontWeight="semibold" minScaleFactor={0.58} lineLimit={1}>
+          {energySecondaryText(snapshot)}
+        </Text>
+      </HStack>
+      {code ? (
+        <SVG code={code} renderingMode="original" widgetAccentedRenderingMode="fullColor" resizable
+          frame={{ width, height: small ? 12 : compact ? 13 : 16 }} />
+      ) : null}
+    </VStack>
+  )
+}
+
 // ---------- 小号 ----------
 
 function SmallWidget({ snapshot, car }: { snapshot: VehicleSnapshot; car: UIImage | null }) {
   const info = lockInfo(snapshot)
-  const lockColor = info.driving ? "#0A84FF" : info.unknown ? "#8E8E93" : info.locked ? "#30D158" : "#FF453A"
-  const lockIcon = info.driving ? "car.fill" : info.locked ? "lock.shield.fill" : "xmark.shield.fill"
   // 与中/大号保持一致：优先用显示名称（自定义名称已由 loadWidgetSnapshot 覆盖到 displayName）
   const model = snapshot.identity.displayName
   const rangeText = snapshot.energy.rangeKm != null ? `${snapshot.energy.rangeKm}km` : "—km"
@@ -243,35 +340,44 @@ function SmallWidget({ snapshot, car }: { snapshot: VehicleSnapshot; car: UIImag
   return (
     <VStack
       alignment="leading"
-      spacing={6}
+      spacing={HOLIDAY ? 3 : 6}
       padding={10}
       frame={{ maxWidth: Infinity, maxHeight: Infinity, alignment: "topLeading" }}
       widgetURL={deepLink("overview")}
       widgetBackground={widgetContainerBackground()}
       foregroundStyle={darkColor("label")}
     >
-      {/* 第一行：车辆名称（自定义名优先）+ 右上角锁状态 */}
+      {/* 右上角保留品牌标志，行驶时下方不再重复显示汽车图标。 */}
       <HStack spacing={6}>
-        <Text font="title3" fontWeight="bold" lineLimit={1} minScaleFactor={0.5}>
+        <Text font={HOLIDAY ? 19 : "title3"} fontWeight="bold" lineLimit={1} minScaleFactor={0.5}>
           {model}
         </Text>
         <Spacer minLength={0} />
-        <Image systemName={lockIcon} font={14} foregroundStyle={lockColor as any} />
+        <LogoView brand={snapshot.identity.brand} size={16} />
       </HStack>
-      {/* 副标题：剩余里程 + 油量/电量，如 500km/35L 或 500km/80% */}
-      <HStack spacing={4}>
-        <Image systemName={energyIcon(snapshot)} font={9} foregroundStyle={ACCENT} />
-        <Text font="caption" foregroundStyle={darkColor("secondaryLabel")} lineLimit={1} minScaleFactor={0.8}>
-          {`${rangeText}/${fuelText}`}
-        </Text>
+      <HStack alignment="top" spacing={2}>
+        {HOLIDAY ? <HolidayEnergy id={HOLIDAY} snapshot={snapshot} small /> : (
+          <HStack spacing={4}>
+            <Image systemName={energyIcon(snapshot)} font={9} foregroundStyle={widgetAccent()} />
+            <Text font="caption" foregroundStyle={darkColor("secondaryLabel")} lineLimit={1} minScaleFactor={0.7}>
+              {`${rangeText}/${fuelText}`}
+            </Text>
+          </HStack>
+        )}
+        <Spacer minLength={0} />
+        {!info.driving ? (
+          <Image systemName={info.locked ? "lock.shield.fill" : "xmark.shield.fill"}
+            font={12} frame={{ width: 16, height: 16 }}
+            foregroundStyle={lockTint(info) as any}
+            background={HOLIDAY ? pillBackground() : "clear"} clipShape="circle" accessibilityLabel={info.text} />
+        ) : null}
       </HStack>
-      {/* 车辆图片（占据中间剩余空间） */}
       <Spacer minLength={0} />
       <CarView car={car} />
-      {/* 右下角：更新时间 */}
-      <HStack>
+      <HStack spacing={3}>
+        {HOLIDAY ? <HolidayGreeting id={HOLIDAY} /> : null}
         <Spacer minLength={0} />
-        <Text font={9} foregroundStyle={darkColor("secondaryLabel")}>{syncTimeText(snapshot)}</Text>
+        <Text font={9} lineLimit={1} minScaleFactor={0.68} foregroundStyle={darkColor("secondaryLabel")}>{syncTimeText(snapshot)}</Text>
       </HStack>
     </VStack>
   )
@@ -282,7 +388,7 @@ function SmallWidget({ snapshot, car }: { snapshot: VehicleSnapshot; car: UIImag
 function MediumRow({ icon, label, value }: { icon: string; label: string; value: string }) {
   return (
     <HStack spacing={4} frame={{ maxWidth: Infinity, alignment: "leading" }}>
-      <Image systemName={icon} font={9} foregroundStyle={ACCENT} frame={{ width: 13 }} />
+      <Image systemName={icon} font={9} foregroundStyle={widgetAccent()} frame={{ width: 13 }} />
       <Text font={8} foregroundStyle={darkColor("secondaryLabel")}>{label}</Text>
       <Spacer minLength={0} />
       <Text font={9} fontWeight="semibold" lineLimit={1} minScaleFactor={0.7}>{value}</Text>
@@ -294,7 +400,7 @@ function MediumRow({ icon, label, value }: { icon: string; label: string; value:
 function StatCard({ icon, value, tone }: { icon: string; value: string; tone?: string }) {
   return (
     <HStack spacing={3} frame={{ maxWidth: Infinity, alignment: "leading" }}>
-      <Image systemName={icon} font={9} foregroundStyle={ACCENT} frame={{ width: 13 }} />
+      <Image systemName={icon} font={9} foregroundStyle={widgetAccent()} frame={{ width: 13 }} />
       <Spacer minLength={0} />
       <Text font={10} fontWeight="semibold" lineLimit={1} minScaleFactor={0.6} foregroundStyle={darkColor(tone ?? "label")}>{value}</Text>
     </HStack>
@@ -303,12 +409,12 @@ function StatCard({ icon, value, tone }: { icon: string; value: string; tone?: s
 
 // 状态胶囊：绿=正常 / 橙=异常
 function StatusPill({ safe, text }: { safe: boolean; text: string }) {
-  const color = safe ? "#30D158" : "#FF9F0A"
+  const color = safe ? stateColors().locked : warningColor()
   const icon = safe ? "checkmark.shield.fill" : "exclamationmark.triangle.fill"
   return (
-    <HStack spacing={3} padding={{ horizontal: 7, vertical: 3 }} background={`${color}1A` as any} clipShape={{ type: "capsule", style: "continuous" }}>
+    <HStack spacing={3} padding={{ horizontal: 7, vertical: HOLIDAY ? 1 : 3 }} background={HOLIDAY ? pillBackground() : `${color}1A` as any} clipShape={{ type: "capsule", style: "continuous" }}>
       <Image systemName={icon} font={9} foregroundStyle={color as any} />
-      <Text font={9} fontWeight="semibold" foregroundStyle={color as any} lineLimit={1}>{text}</Text>
+      <Text font={9} fontWeight="semibold" foregroundStyle={color as any} lineLimit={1} minScaleFactor={0.72}>{text.length > 12 && text.includes("车门") && text.includes("车窗") ? "车门和车窗未关闭" : text}</Text>
     </HStack>
   )
 }
@@ -325,25 +431,31 @@ function StatusBoard({ snapshot, car, privacy, height, stretch = false }: {
 }) {
   const dw = doorWindowStatus(snapshot)
   // 统一安全判断（锁车/门窗/天窗/愼盖/后备箱/胎压/告警/数据新鲜度）+ 刷新失败时不得显示 ALL GOOD
-  const isAllGood = !WIDGET_REFRESH_FAILED && safetySummary(snapshot).safe
+  const isAllGood = !HOLIDAY && !WIDGET_REFRESH_FAILED && safetySummary(snapshot).safe
   const settings = loadSettings()
+  const compact = !!HOLIDAY && height != null && height < 135
+  const tight = !!HOLIDAY && height != null && height < 149
   const expand = height != null || stretch
   const h = expand ? { maxHeight: Infinity } : {}
   return (
     <VStack
-      spacing={3}
+      spacing={HOLIDAY ? 1 : 3}
       frame={height != null
         ? { maxWidth: Infinity, height, alignment: "topLeading" }
         : { maxWidth: Infinity, alignment: "topLeading" }}
     >
       {/* 头部：车型 + 车牌 + logo（整行） */}
       <HStack spacing={6} frame={{ maxWidth: Infinity, alignment: "leading" }}>
-        <Text font="title3" fontWeight="bold" lineLimit={1} minScaleFactor={0.6}>
+        <Text font={HOLIDAY ? (compact ? 17 : 19) : "title3"} fontWeight="bold" lineLimit={1} minScaleFactor={0.6}>
           {snapshot.identity.displayName}
         </Text>
+        {HOLIDAY ? <HolidayGreeting id={HOLIDAY} /> : null}
         <Spacer minLength={0} />
         {settings.showPlate !== false && (snapshot.identity.plate || snapshot.identity.plateMasked) ? (
-          <Text font={8} foregroundStyle={darkColor("secondaryLabel")} lineLimit={1} minScaleFactor={0.6}>{snapshot.identity.plate ?? snapshot.identity.plateMasked ?? ""}</Text>
+          <Text font={8} foregroundStyle={darkColor("secondaryLabel")} lineLimit={1} minScaleFactor={0.6}
+            padding={HOLIDAY ? { horizontal: 4, vertical: 2 } : 0}
+            background={HOLIDAY ? pillBackground() : "clear"}
+            clipShape={{ type: "rect", cornerRadius: 4 }}>{snapshot.identity.plate ?? snapshot.identity.plateMasked ?? ""}</Text>
         ) : null}
         <LogoView brand={snapshot.identity.brand} size={16} />
       </HStack>
@@ -351,17 +463,20 @@ function StatusBoard({ snapshot, car, privacy, height, stretch = false }: {
       {/* 主体：左信息 + 右车图 */}
       <HStack spacing={12} frame={{ maxWidth: Infinity, alignment: "leading", ...h }}>
         {/* 左列：车况 + 胎压 + 定位 + 刷新时间 */}
-        <VStack alignment="leading" spacing={6} frame={{ width: 138, alignment: "topLeading", ...h }}>
-          {/* 第一行：总里程 | 油耗 */}
+        <VStack alignment="leading" spacing={HOLIDAY ? (compact ? 0 : tight ? 1 : 2) : 6} frame={{ width: 138, alignment: "topLeading", ...h }}>
+          {HOLIDAY ? <HolidayEnergy id={HOLIDAY} snapshot={snapshot} compact={tight} /> : null}
+          {/* 总里程 | 油耗 */}
           <HStack spacing={8} frame={{ maxWidth: Infinity, alignment: "leading" }}>
             <StatCard icon="gauge.with.dots.needle.67percent" value={snapshot.mileageKm != null ? `${snapshot.mileageKm.toLocaleString()}㎞` : "—"} />
             <StatCard icon="flame.fill" value={consumptionText(snapshot)} />
           </HStack>
-          {/* 第二行：续航 | 油量/电量（按车型） */}
-          <HStack spacing={8} frame={{ maxWidth: Infinity, alignment: "leading" }}>
-            <StatCard icon="map" value={snapshot.energy.rangeKm != null ? `${snapshot.energy.rangeKm}㎞` : "—㎞"} />
-            <StatCard icon={energyIcon(snapshot)} value={energySecondaryText(snapshot)} />
-          </HStack>
+          {/* 日常布局沿用原续航与油量行，节日布局已将两项置顶。 */}
+          {!HOLIDAY ? (
+            <HStack spacing={8} frame={{ maxWidth: Infinity, alignment: "leading" }}>
+              <StatCard icon="map" value={snapshot.energy.rangeKm != null ? `${snapshot.energy.rangeKm}㎞` : "—㎞"} />
+              <StatCard icon={energyIcon(snapshot)} value={energySecondaryText(snapshot)} />
+            </HStack>
+          ) : null}
           {/* 第三、四行：胎压 2×2（左上=左前 / 右上=右前 / 左下=左后 / 右下=右后） */}
           {snapshot.tires ? (
             <HStack spacing={8} frame={{ maxWidth: Infinity, alignment: "leading" }}>
@@ -383,14 +498,14 @@ function StatusBoard({ snapshot, car, privacy, height, stretch = false }: {
           {/* 第五行：定位 */}
           <HStack spacing={3} frame={{ maxWidth: Infinity, alignment: "leading" }}>
             <Image systemName="location.fill" font={9} foregroundStyle={darkColor("secondaryLabel")} />
-            <Text font={9} foregroundStyle={darkColor("secondaryLabel")} lineLimit={2} frame={{ maxWidth: Infinity, height: 22, alignment: "leading" }}>{privacy ? "位置已隐藏" : (snapshot.location?.address ?? "位置不可用")}</Text>
+            <Text font={9} foregroundStyle={darkColor("secondaryLabel")} lineLimit={compact ? 1 : 2} frame={{ maxWidth: Infinity, height: compact ? 12 : 22, alignment: "leading" }}>{privacy ? "位置已隐藏" : (snapshot.location?.address ?? "位置不可用")}</Text>
           </HStack>
           {/* 弹性空隙：可擑展时把最后一行压到底部 */}
           {expand ? <Spacer minLength={0} /> : null}
           {/* 第六行：刷新时间 + 锁车状态 */}
           <HStack spacing={3} frame={{ maxWidth: Infinity, alignment: "leading" }}>
             <Image systemName="clock.fill" font={9} foregroundStyle={darkColor("secondaryLabel")} />
-            <Text font={9} foregroundStyle={darkColor("secondaryLabel")}>{syncTimeText(snapshot)}</Text>
+            <Text font={9} lineLimit={1} minScaleFactor={0.7} foregroundStyle={darkColor("secondaryLabel")}>{syncTimeText(snapshot)}</Text>
             <Spacer minLength={0} />
             <LockBadge snapshot={snapshot} />
           </HStack>
@@ -447,7 +562,7 @@ function LargeStat({ icon, value, label }: { icon: string; value: string; label:
   return (
     <VStack alignment="leading" spacing={1} frame={{ maxWidth: Infinity, alignment: "leading" }}>
       <HStack spacing={3}>
-        <Image systemName={icon} font={9} foregroundStyle={ACCENT} />
+        <Image systemName={icon} font={9} foregroundStyle={widgetAccent()} />
         <Text font={10} fontWeight="semibold" lineLimit={1} minScaleFactor={0.7}>{value}</Text>
       </HStack>
       <Text font={7} foregroundStyle={darkColor("secondaryLabel")}>{label}</Text>
@@ -468,25 +583,64 @@ function TireCell({ label, tire }: { label: string; tire?: { pressureBar?: numbe
 
 function LockBadge({ snapshot }: { snapshot: VehicleSnapshot }) {
   const info = lockInfo(snapshot)
-  const color = info.driving ? "#0A84FF" : info.unknown ? "#8E8E93" : info.locked ? "#30D158" : "#FF453A"
+  const color = lockTint(info)
   const icon = info.driving ? "car.fill" : info.locked ? "lock.shield.fill" : "xmark.shield.fill"
   return (
-    <HStack spacing={3} padding={{ horizontal: 7, vertical: 3 }} background={`${color}1A` as any} clipShape={{ type: "capsule", style: "continuous" }}>
+    <HStack spacing={3} padding={{ horizontal: 7, vertical: HOLIDAY ? 1 : 3 }} background={HOLIDAY ? pillBackground() : `${color}1A` as any} clipShape={{ type: "capsule", style: "continuous" }}>
       <Image systemName={icon} font={9} foregroundStyle={color as any} />
-      <Text font={9} fontWeight="semibold" foregroundStyle={color as any}>{info.text}</Text>
+      <Text font={9} fontWeight="semibold" lineLimit={1} minScaleFactor={0.7} foregroundStyle={color as any}>{info.text}</Text>
     </HStack>
+  )
+}
+
+// 只在大号组件的接缝处混合两层。普通卡片和颜色渐变用现有容器底色，
+// 图片主题用对应的收边色。自定义照片用深色底，与白色状态文字保持对比。
+function imageEdgeColor() {
+  return HOLIDAY ? adaptive<Color>(HOLIDAYS[HOLIDAY].dayBase, HOLIDAYS[HOLIDAY].base) : "#111827"
+}
+
+function BlendedMap({ map, photo }: { map: WidgetMap; photo: boolean }) {
+  return (
+    <GeometryReader>
+      {({ size: { width, height } }) => {
+        const fade = Math.min(0.24, 42 / Math.max(1, height))
+        return (
+          <ZStack frame={{ width, height }} clipped>
+            {photo ? <Rectangle fill={imageEdgeColor()} frame={{ width, height }} /> : null}
+            <ZStack
+              frame={{ width, height }}
+              mask={
+                <Rectangle frame={{ width, height }} fill={{
+                  startPoint: "top", endPoint: "bottom",
+                  stops: [
+                    { color: "rgba(0,0,0,0)", location: 0 },
+                    { color: "rgba(0,0,0,0.15)", location: fade * 0.25 },
+                    { color: "rgba(0,0,0,0.52)", location: fade * 0.5 },
+                    { color: "rgba(0,0,0,0.86)", location: fade * 0.75 },
+                    { color: "#000000", location: fade },
+                    { color: "#000000", location: 1 },
+                  ],
+                }} />
+              }
+            >
+              <WidgetMapView map={map} />
+            </ZStack>
+          </ZStack>
+        )
+      }}
+    </GeometryReader>
   )
 }
 
 function LargeWidget({ snapshot, car, mapImage, privacy, infoHeight, wallpaper, wallpaperDim }: {
   snapshot: VehicleSnapshot
   car: UIImage | null
-  mapImage: UIImage | null
+  mapImage: WidgetMap | null
   privacy: boolean
   // 与中号组件一致的车辆信息可用高度
   infoHeight: number
   // 图片壁纸：只铺在上半部分（与中号一模一样的可视区域）
-  wallpaper?: UIImage | null
+  wallpaper?: UIImage | DynamicImageSource<UIImage> | null
   wallpaperDim?: number
 }) {
   // 信息区固定成中号同样的高度，剩下的空间全部给地图（地图高度由布局自动算）
@@ -504,9 +658,10 @@ function LargeWidget({ snapshot, car, mapImage, privacy, infoHeight, wallpaper, 
         {wallpaper ? (
           <GeometryReader>
             {(proxy) => (
-              <ZStack frame={{ width: proxy.size.width, height: proxy.size.height }} clipped>
+              <ZStack alignment="bottom" frame={{ width: proxy.size.width, height: proxy.size.height }} clipped>
                 <Image
                   image={wallpaper}
+                  widgetAccentedRenderingMode={HOLIDAY ? "fullColor" : undefined}
                   resizable
                   scaleToFill
                   frame={{ width: proxy.size.width, height: proxy.size.height }}
@@ -516,6 +671,13 @@ function LargeWidget({ snapshot, car, mapImage, privacy, infoHeight, wallpaper, 
                   fill={`rgba(0,0,0,${wallpaperDim ?? 0.35})` as any}
                   frame={{ width: proxy.size.width, height: proxy.size.height }}
                 />
+                {!privacy && mapImage ? (
+                  <Rectangle
+                    frame={{ width: proxy.size.width, height: 9 }} fill={imageEdgeColor()}
+                    mask={<Rectangle fill={{ colors: ["clear", "#000000"], startPoint: "top", endPoint: "bottom" }} />}
+                    allowsHitTesting={false}
+                  />
+                ) : null}
               </ZStack>
             )}
           </GeometryReader>
@@ -527,18 +689,7 @@ function LargeWidget({ snapshot, car, mapImage, privacy, infoHeight, wallpaper, 
 
       {/* 模块二：地图（占满剩余高度） */}
       {!privacy && mapImage ? (
-        <GeometryReader>
-          {(proxy) => (
-            <ZStack frame={{ width: proxy.size.width, height: proxy.size.height }} clipped>
-              <Image
-                image={mapImage}
-                resizable
-                scaleToFill
-                frame={{ width: proxy.size.width, height: proxy.size.height }}
-              />
-            </ZStack>
-          )}
-        </GeometryReader>
+        <BlendedMap map={mapImage} photo={!!wallpaper} />
       ) : (
         <VStack
           alignment="center"
@@ -547,34 +698,11 @@ function LargeWidget({ snapshot, car, mapImage, privacy, infoHeight, wallpaper, 
           background={darkColor(SUB_BG)}
         >
           <Image systemName={privacy ? "eye.slash.fill" : "map.fill"} font={22} foregroundStyle={darkColor("secondaryLabel")} />
-          <Text font={9} foregroundStyle={darkColor("secondaryLabel")}>{privacy ? "地图已隐藏" : "位置不可用"}</Text>
+          <Text font={9} foregroundStyle={darkColor("secondaryLabel")}>{privacy ? "地图已隐藏" : snapshot.location ? "地图暂不可用" : "位置不可用"}</Text>
         </VStack>
       )}
     </VStack>
   )
-}
-
-// 读取 App 在「停车位置」页/刷新时生成的地图快照（App Group 共享目录，组件可读）
-// 校验：必须属于当前车辆 VIN、位置一致、生成时间未过期（防止切换车辆/退出登录后还显示上一辆车的停车地图）
-function loadMapImage(snapshot: VehicleSnapshot): UIImage | null {
-  try {
-    const settings = loadSettings()
-    const location = snapshot.location
-    const vin = snapshot.vin?.trim().toUpperCase()
-    if (!location || !vin) return null
-    if ((settings.lastMapVin ?? "").toUpperCase() !== vin) return null
-    if (settings.lastMapLocationLat == null || settings.lastMapLocationLng == null) return null
-    if (Math.abs(settings.lastMapLocationLat - location.latitude) > 0.0004) return null
-    if (Math.abs(settings.lastMapLocationLng - location.longitude) > 0.0004) return null
-    const generated = settings.lastMapGeneratedAt ? Date.parse(settings.lastMapGeneratedAt) : NaN
-    if (!Number.isFinite(generated) || Date.now() - generated > 24 * 60 * 60 * 1000) return null
-    // 渲染版本不一致（如旧版 Carto 水印地图）不得使用，等下次刷新重建
-    if (settings.lastMapVersion !== 8) return null
-    const path = `${FileManager.appGroupDocumentsDirectory}/car-location-map-${scriptKeyNamespace()}-${vin}.png`
-    return UIImage.fromFile(path)
-  } catch {
-    return null
-  }
 }
 
 // 组件自动刷新：保存的快照超过设定间隔 → 向 BMW 拉取最新车况；
@@ -600,47 +728,63 @@ async function main() {
     const settings = loadSettings()
     const family = Widget.family
     const parameter = parseWidgetParameter(Widget.parameter)
+    APPEARANCE = parameter.appearancePreview === "light" || parameter.appearancePreview === "dark"
+      ? parameter.appearancePreview : widgetAppearance(settings)
 
-    // 自定义壁纸：系统自带背景（透明/模糊）时不去覆盖，否则背景图会破坏透明效果
-    const systemDrawnBackground =
+    // 系统透明/模拟透明/模糊背景与锁屏优先。节日只在渲染时覆盖外观，不改用户自定义素材。
+    const systemDrawnBackground = Widget.isTransparentBackground === true ||
       (Widget as any).isTransparentMode === true || (Widget as any).isBlurMode === true
-    const wallpaperKind = systemDrawnBackground || family === "accessoryRectangular"
+    const themedSize = family === "systemSmall" || family === "systemMedium" || family === "systemLarge"
+    const allowTheme = themedSize && !systemDrawnBackground
+    const privacy = resolvePrivacy(parameter, settings)
+    const automatic = allowTheme && settings.holidayThemesEnabled !== false &&
+      (!parameter.holidayPreview || parameter.holidayPreview === "auto")
+    if (automatic && !privacy && !parameter.holidayPreview) await syncSchedules(new Date(), true)
+    const now = new Date()
+    const schedules = automatic ? savedSchedules(now.getFullYear()) : undefined
+    HOLIDAY = allowTheme ? holidayForWidget(settings.holidayThemesEnabled !== false, parameter.holidayPreview, now, schedules) : null
+    const wallpaperKind = systemDrawnBackground || family === "accessoryRectangular" || HOLIDAY
       ? "none"
       : resolveWallpaperKind(settings)
     const gradientLight = wallpaperKind === "color"
       ? isLightGradient(settings.wallpaperColorTop, settings.wallpaperColorBottom)
       : false
-    const wallpaper = wallpaperKind === "photo"
-      ? loadCustomWallpaper(family === "systemSmall" ? "small" : "wide")
-      : null
-    const gradient = wallpaperKind === "color"
-      ? wallpaperGradient(settings.wallpaperColorTop, settings.wallpaperColorBottom)
-      : null
+    const wallpaper = HOLIDAY
+      ? themedWallpaper(HOLIDAY, family === "systemSmall")
+      : wallpaperKind === "photo" ? loadCustomWallpaper(family === "systemSmall" ? "small" : "wide") : null
+    const dim = HOLIDAY ? 0 : Math.min(0.85, Math.max(0, settings.wallpaperDim ?? 0.35))
+    const gradient = HOLIDAY && !wallpaper
+      ? adaptive(
+          wallpaperGradient(HOLIDAYS[HOLIDAY].dayBase, HOLIDAYS[HOLIDAY].dayGlow),
+          wallpaperGradient(HOLIDAYS[HOLIDAY].base, HOLIDAYS[HOLIDAY].glow),
+        )
+      : wallpaperKind === "color" ? wallpaperGradient(settings.wallpaperColorTop, settings.wallpaperColorBottom) : null
     if (wallpaper) setBackground("photo")
     else if (gradient) setBackground("color", gradientLight, gradient)
     else setBackground("card")
-    setForceDark(settings.alwaysDarkBackground === true)
     // 组件按设定间隔刷新一次：快照过旧时自动拉新数据（失败则沿用旧数据）
     if (loadRuntimeMode() === "connected") {
       snapshot = await refreshWidgetSnapshotIfStale(snapshot)
     }
-    const privacy = resolvePrivacy(parameter, settings)
-
     // 小/中/大号都需要车辆图；优先用本地缓存（自定义图 > App Group 官方图），首次无缓存时再请求
     const needsCar = family === "systemSmall" || family === "systemMedium" || family === "systemLarge" || family === "systemExtraLarge"
-    let car = needsCar ? loadCachedCarImage(snapshot) : null
-    if (needsCar && !car) {
-      car = await Promise.race([
+    const large = family === "systemLarge" || family === "systemExtraLarge"
+    const cachedCar = needsCar ? loadCachedCarImage(snapshot) : null
+    // 车况未到刷新时间也要能补底图或切换深浅色。和首次加载车图并行，等两者完成再退出扩展。
+    const [car, mapImage] = await Promise.all([
+      needsCar && !cachedCar ? Promise.race([
         fetchOfficialCarImage(snapshot),
         new Promise<null>(resolve => setTimeout(() => resolve(null), 6000)),
-      ])
-    }
-    const mapImage = loadMapImage(snapshot)
+      ]) : cachedCar,
+      large && !privacy ? loadAdaptiveWidgetMap(snapshot, APPEARANCE) : null,
+    ])
 
     // 中/大号共用同一块信息区高度：按组件宽度推算中号的可用高度（约 0.4675 × 宽 - 上下内边距）
     const displaySize = Widget.displaySize
     const displayWidth = displaySize && displaySize.width > 0 ? displaySize.width : 338
-    const infoHeight = Math.max(104, Math.round(displayWidth * 0.4675) - 20)
+    const blockHeight = family === "systemMedium" && displaySize?.height > 0
+      ? displaySize.height : Math.round(displayWidth * 0.4675)
+    const infoHeight = Math.max(104, blockHeight - 20)
 
     let content
     switch (family) {
@@ -663,7 +807,7 @@ async function main() {
             privacy={privacy}
             infoHeight={infoHeight}
             wallpaper={wallpaper}
-            wallpaperDim={settings.wallpaperDim ?? 0.35}
+            wallpaperDim={dim}
           />
         )
         break
@@ -673,7 +817,6 @@ async function main() {
 
     // 自定义壁纸：小/中号铺满整个组件；大号只铺上半部分（在 LargeWidget 内部处理，与中号可视区域一致）
     if (wallpaper && family !== "systemLarge" && family !== "systemExtraLarge") {
-      const dim = Math.min(0.85, Math.max(0, settings.wallpaperDim ?? 0.35))
       const baseContent = content
       content = (
         <GeometryReader>
@@ -682,7 +825,7 @@ async function main() {
             const height = proxy.size.height
             return (
               <ZStack frame={{ width, height }} clipped>
-                <Image image={wallpaper} resizable scaleToFill frame={{ width, height }} clipped />
+                <Image image={wallpaper} widgetAccentedRenderingMode={HOLIDAY ? "fullColor" : undefined} resizable scaleToFill frame={{ width, height }} clipped />
                 <Rectangle fill={`rgba(0,0,0,${dim})` as any} frame={{ width, height }} />
                 {baseContent}
               </ZStack>
@@ -694,8 +837,11 @@ async function main() {
 
     // 系统级重排间隔跟随设置（默认 30 分钟），与「设置 → 刷新间隔」保持一致
     const intervalMinutes = settings.refreshIntervalMinutes ?? 30
+    // 主题启停日向 WidgetKit 请求在当地午夜重排，车况的网络刷新仍遵守原间隔。
+    const boundary = automatic ? nextHolidayChange(now, schedules) : null
+    const nextRefresh = Math.min(Date.now() + intervalMinutes * 60_000, boundary?.getTime() ?? Infinity)
     Widget.present(content, {
-      reloadPolicy: { policy: "after", date: new Date(Date.now() + intervalMinutes * 60 * 1000) },
+      reloadPolicy: { policy: "after", date: new Date(nextRefresh) },
     })
   } catch (error) {
     // 组件渲染失败兑底：展示最小占位，避免组件直接空白/无法添加
@@ -710,7 +856,7 @@ async function main() {
           widgetBackground={CARD_BG}
           foregroundStyle="secondaryLabel"
         >
-          <Image systemName="car.side.fill" font={30} foregroundStyle={ACCENT} />
+          <Image systemName="car.side.fill" font={30} foregroundStyle={widgetAccent()} />
           <Text font={10}>BMW MINI Linker</Text>
         </VStack>,
         { reloadPolicy: { policy: "after", date: new Date(Date.now() + 15 * 60 * 1000) } },

@@ -32,14 +32,14 @@ function BmwRoundel({ size }: { size: number }) {
 }
 
 // MINI：圆形徽标 + MINI 字标（深色背景时反白，保证看得见）
-function MiniBadge({ size, onDark }: { size: number; onDark: boolean }) {
+function MiniBadge({ size, onDark }: { size: number; onDark: boolean | "system" }) {
   return (
     <ZStack frame={{ width: size, height: size }}>
-      <Circle fill={onDark ? "#FFFFFF" : BADGE_BG} frame={{ width: size, height: size }} />
+      <Circle fill={onDark === "system" ? { light: BADGE_BG, dark: "#FFFFFF" } : onDark ? "#FFFFFF" : BADGE_BG} frame={{ width: size, height: size }} />
       <Text
         font={Math.max(5, Math.round(size * 0.3))}
         fontWeight="heavy"
-        foregroundStyle={onDark ? BADGE_BG : "#FFFFFF"}
+        foregroundStyle={onDark === "system" ? { light: "#FFFFFF", dark: BADGE_BG } : onDark ? BADGE_BG : "#FFFFFF"}
         lineLimit={1}
         minScaleFactor={0.5}
         frame={{ maxWidth: size * 0.82 }}
@@ -54,7 +54,7 @@ export function BrandLogo({ brand, size, onDark = false }: {
   brand?: string | null
   size: number
   // 是否位于深色背景（图片壁纸 / 深色渐变 / 强制深色）上
-  onDark?: boolean
+  onDark?: boolean | "system"
 }) {
   return (brand ?? "").trim().toLowerCase() === "mini"
     ? <MiniBadge size={size} onDark={onDark} />

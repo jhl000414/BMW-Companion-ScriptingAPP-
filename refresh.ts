@@ -1,3 +1,4 @@
+import { Script } from "scripting"
 import type { VehicleSnapshot } from "./domain"
 import {
   fetchFirstVehicleSnapshot,
@@ -39,11 +40,12 @@ async function persistSnapshot(session: BMWSessionSecrets): Promise<VehicleSnaps
   const next = await fetchFirstVehicleSnapshot(session, loadSettings().selectedVin || undefined)
   saveConnectedSnapshot(next)
   setRuntimeMode("connected")
-  // 自动生成停车位置地图快照（离屏渲染），供桌面大号组件使用；不阻塞主流程
-  if (next.location) {
-    void refreshMapSnapshot(next.location.latitude, next.location.longitude, next.identity.displayName, next.vin)
+  // App 后台预热。组件由大号视图按自身隐私选项加载并等待地图，小号、中号不请求地图。
+  const displayed = applyCustomIdentity(next)
+  if (Script.env !== "widget" && next.location && !loadSettings().privacyMode) {
+    void refreshMapSnapshot(next.location.latitude, next.location.longitude, displayed.identity.displayName, next.vin)
   }
-  return applyCustomIdentity(next)
+  return displayed
 }
 
 export async function refreshConnectedSnapshot(): Promise<VehicleSnapshot> {

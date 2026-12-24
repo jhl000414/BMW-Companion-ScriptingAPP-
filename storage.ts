@@ -1,5 +1,5 @@
 import { Script } from "scripting"
-import type { CompanionSettings, Freshness, VehicleSnapshot, WidgetParameter } from "./domain"
+import type { CompanionSettings, Freshness, VehicleSnapshot, WidgetAppearance, WidgetParameter } from "./domain"
 import { makeDemoSnapshot, makeUnavailableSnapshot } from "./fixtures"
 
 // 稳定 8 位哈希：用于中文/非 ASCII 脚本名生成唯一命名空间（旧逻辑会全部折叠成同一个 key）
@@ -79,6 +79,7 @@ export const defaultSettings: CompanionSettings = {
   savedPhone: "",
   lastSeenVersion: "",
   alwaysDarkBackground: false,
+  holidayThemesEnabled: true,
   energyTypeOverrides: {},
   fuelConsumptionMode: "lastTrip",
   customCarImageUrl: "",
@@ -99,11 +100,18 @@ export function loadSettings(): CompanionSettings {
     return defaultSettings
   }
   const merged = { ...defaultSettings, ...value }
+  // 早期只有图片壁纸开关。主题结束后继续使用原图。
+  if (value.wallpaperKind == null && value.customWallpaperEnabled === true) merged.wallpaperKind = "photo"
   // 丢弃已经废弃的旧配置字段（nonceProvider / customNonceUrl）
   const legacy = merged as unknown as Record<string, unknown>
   delete legacy.nonceProvider
   delete legacy.customNonceUrl
   return legacy as unknown as CompanionSettings
+}
+
+// 沿用原有开关，预览中的临时配色不会写入共享设置。
+export function widgetAppearance(settings: CompanionSettings = loadSettings()): WidgetAppearance {
+  return settings.alwaysDarkBackground === true ? "dark" : "system"
 }
 
 export function saveSettings(settings: CompanionSettings): CompanionSettings {

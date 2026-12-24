@@ -102,6 +102,8 @@ export interface VehicleSnapshot {
 // 自定义壁纸：无 / 相册图片 / 双色上下渐变
 export type WallpaperKind = "none" | "photo" | "color"
 
+export type WidgetAppearance = "system" | "light" | "dark"
+
 export interface CompanionSettings {
   schemaVersion: 1
   privacyMode: boolean
@@ -121,6 +123,8 @@ export interface CompanionSettings {
   lastSeenVersion?: string
   // 浅色模式下也强制组件使用深色背景
   alwaysDarkBackground?: boolean
+  // 默认开启，假期开始前三个自然日至假期最后一天使用节日外观。
+  holidayThemesEnabled?: boolean
   // 手动能源类型覆盖（按 VIN 兑底，key 为 VIN；自动识别失败/有误时用户可手动指定）
   energyTypeOverrides?: Record<string, "fuel" | "electric" | "hybrid">
   // 连接页加群提示横幅最近一次关闭的日期（YYYY-MM-DD）：当天关闭后不再显示，次日恢复
@@ -162,5 +166,7 @@ export interface CompanionSettings {
 export interface WidgetParameter {
   vehicleId?: string
   theme?: "overview" | "energy" | "safety"
+  holidayPreview?: string
+  appearancePreview?: "light" | "dark"
   privacy?: "inherit" | "on" | "off"
 }

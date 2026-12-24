@@ -31,6 +31,8 @@ import {
 } from "scripting"
 import { ConnectionPage } from "./connection-page"
 import { CustomizePage } from "./customize-page"
+import { WidgetPreviewPage } from "./widget-preview-page"
+import { syncSchedules } from "./holiday-sync"
 import { fetchOfficialCarImage, loadCachedCarImage } from "./bmw-client"
 import { BrandLogo } from "./brand-logo"
 import { refreshMapSnapshot } from "./map-snapshot"
@@ -620,11 +622,11 @@ function LocationPage({ showClose = false }: { showClose?: boolean }) {
   const privacy = settings.privacyMode
 
   const updateWidgetMap = async () => {
-    if (!location) return
+    if (!location || privacy) return
     const ok = await refreshMapSnapshot(location.latitude, location.longitude, snapshot.identity.displayName, snapshot.vin)
     void Dialog?.alert?.({
       title: ok ? "已更新" : "更新失败",
-      message: ok ? "停车位置地图已更新，桌面大号组件将显示。" : "地图生成失败，请稍后重试。",
+      message: ok ? "已请求刷新大号组件，显示时间由系统安排。" : "暂时无法加载地图，请检查网络后重试。",
       buttonLabel: "好",
     })
   }
@@ -653,7 +655,7 @@ function LocationPage({ showClose = false }: { showClose?: boolean }) {
             accessibilityLabel="关闭 BMW Companion"
           />,
         ] : undefined,
-        topBarTrailing: [
+        topBarTrailing: privacy ? [] : [
           <Button
             title="更新组件地图"
             systemImage="arrow.triangle.2.circlepath"
@@ -717,6 +719,7 @@ function LocationPage({ showClose = false }: { showClose?: boolean }) {
 
 function SettingsPage() {
   const settings0 = loadSettings()
+  const holidayPreview = useMemo(() => <WidgetPreviewPage holiday />, [])
   // 组件刷新间隔（分钟）：快照超过该时长未更新时，组件渲染时自动拉新
   const [refreshMinutes, setRefreshMinutes] = useState(settings0.refreshIntervalMinutes ?? 30)
   const persistRefreshMinutes = (value: number) => {
@@ -765,7 +768,13 @@ function SettingsPage() {
             <Image systemName="paintpalette.fill" foregroundStyle={ACCENT} />
             <Text>自定义外观</Text>
             <Spacer />
-            <Text font="caption" foregroundStyle="secondaryLabel">名称 / 图片 / 背景</Text>
+            <Text font="caption" foregroundStyle="secondaryLabel">主题 / 配色 / 车辆</Text>
+          </HStack>
+        </NavigationLink>
+        <NavigationLink destination={holidayPreview}>
+          <HStack>
+            <Image systemName="sparkles" foregroundStyle={ACCENT} />
+            <Text>节日主题预览</Text>
           </HStack>
         </NavigationLink>
       </Section>
@@ -962,6 +971,10 @@ function DashboardPage() {
       navigationBarTitleDisplayMode="large"
       onAppear={() => {
         reloadFromStorage()
+        const settings = loadSettings()
+        if (settings.holidayThemesEnabled !== false && !settings.privacyMode) {
+          void syncSchedules(new Date()).then(changed => { if (changed) Widget.reloadAll() }).catch(() => {})
+        }
         // 每次打开首页自动刷新车况（5 分钟内数据较新则跳过，避免频繁请求）
         const snapshot = loadSnapshot()
         const cachedAt = Date.parse(snapshot.cachedAt)
