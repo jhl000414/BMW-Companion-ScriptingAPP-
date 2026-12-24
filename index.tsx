@@ -35,6 +35,7 @@ import { WidgetPreviewPage } from "./widget-preview-page"
 import { syncSchedules } from "./holiday-sync"
 import { holidayMode } from "./holiday-themes"
 import { checkOfficialCarImage, loadCachedCarImage } from "./bmw-client"
+import { CoffeeFooter } from "./coffee-card"
 import { BrandLogo } from "./brand-logo"
 import { refreshMapSnapshot } from "./map-snapshot"
 import { refreshConnectedSnapshot } from "./refresh"
@@ -1134,6 +1135,7 @@ function DashboardPage() {
             </HStack>
           </NavigationLink>
         </VStack>
+        <CoffeeFooter />
       </VStack>
     </ScrollView>
   )

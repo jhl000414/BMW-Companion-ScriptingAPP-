@@ -12,8 +12,9 @@ export interface VersionNote {
 export const CHANGELOG: VersionNote[] = [
   {
     version: "0.6.13",
-    title: "停车后也能看到 ALL GOOD",
+    title: "优化使用体验",
     notes: [
+      "优化了车况页的布局和操作体验。",
       "停车后车辆可能不会频繁上报。脚本同步成功、上报仍在有效期内且车况正常时，中号和大号组件会保留 ALL GOOD。超过 15 分钟时会注明上报时间。",
       "固定节日主题时，平日显示普通两行字，到对应节日再换成艺术字并显示祝福语。",
       "缺少个别胎压读数不再被当作告警。车辆未锁、门窗状态不明、存在告警或刷新失败时仍不显示 ALL GOOD。",
